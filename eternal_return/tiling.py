@@ -16,6 +16,23 @@ except ImportError:
 
 
 def clip_half_planes(points, counts, normals, offsets):
+    """clip_half_planes_here() by the core (Rust: one pass over the corners where numpy makes a dozen arrays, and
+    without Python's lock), when it has it and the arrays are what it takes: a third of a deep floor level's bars
+    were these cuts (to its face, to its box, into pieces)"""
+    cut = getattr(_native, "clip_half_planes", None)
+    # (Up to seven coordinates a corner: from eight numpy sums them in blocks, another order than the core's)
+    if (cut is None or not len(points) or points.ndim != 3 or not points.shape[1] or points.shape[2] > 7
+            or points.dtype != np.float64 or counts.dtype != np.int64):
+        return clip_half_planes_here(points, counts, normals, offsets)
+    width, d = points.shape[1:]
+    pieces, width, piece_counts = cut(np.ascontiguousarray(points), np.ascontiguousarray(counts), width, d,
+                                      np.ascontiguousarray(normals, dtype=np.float64),
+                                      np.ascontiguousarray(offsets, dtype=np.float64))
+    return (np.frombuffer(pieces, dtype=np.float64).reshape(-1, width, d),
+            np.frombuffer(piece_counts, dtype=np.int64))
+
+
+def clip_half_planes_here(points, counts, normals, offsets):
     """Convex polygons (n, corners, d: points of any dimension) each cut to normal . p <= offset (its own normal and
     offset), keeping order"""
     n, width = points.shape[:2]
