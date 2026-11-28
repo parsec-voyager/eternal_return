@@ -61,7 +61,7 @@ def main():
         used["asked"] += 1
         if found is not None:
             used["drew"] += 1
-            used["left"] += len(found[4])
+            used["left"] += len(found[-1])
         return found
 
     seconds = {"python": 0.0, "core": 0.0}

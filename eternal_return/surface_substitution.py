@@ -1388,7 +1388,7 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
     only = None
     drawn = None if box else core_plain_bars(world, faces, level, motifs, center, window, camera, outline_within, height)
     if drawn is not None:
-        corners, sizes, codes, lift, left = drawn
+        corners, sizes, codes, lift, split_any, left = drawn
         if len(sizes):
             out_corners.append(corners)
             out_sizes.append(sizes)
@@ -1667,7 +1667,8 @@ def core_plain_bars(world, faces, level, motifs, center, window, camera, outline
     arguments = (handle, face, np.ascontiguousarray(level.kind, dtype=np.int64),
                  np.ascontiguousarray(level.rot, dtype=np.int64), np.ascontiguousarray(level.mirror, dtype=np.uint8),
                  floats(level.rel), floats(place), floats(ur), floats(vr), floats(faces.ev_x[face]),
-                 floats(faces.ev_y[face]), floats(faces.sigma_hi[face]), floats(chart.bend_norms()[face]), sides,
+                 floats(faces.ev_y[face]), floats(faces.sigma[face]), floats(faces.sigma_hi[face]),
+                 floats(chart.bend_norms()[face]), sides,
                  [int(k) for k in rule.kinds], floats(rule.orient), floats(rule.middles), floats(rule.radii),
                  float(level.scale), float(rule.shrink_float(level.d)), 1 / world.N, bars(outlined),
                  None if cores is outlined else bars(cores), tuple(float(c) for c in center), float(window),
@@ -1675,12 +1676,12 @@ def core_plain_bars(world, faces, level, motifs, center, window, camera, outline
                  (BAR_FLATNESS, surface.PUSH_SHARE, PUSH_STEP, surface.PUSH_LEAST_HEIGHT,
                   math.sin(surface.PUSH_LEAST_ANGLE), SPLIT_AHEAD))
     try:
-        corners, sizes, codes, lift, left = ask(lambda: native(*arguments))
+        corners, sizes, codes, lift, split, left = ask(lambda: native(*arguments))
     except (ValueError, OverflowError):
         # (a chart's corner the core leaves to this side, a number past a float: all of it here)
         return None
     return (np.frombuffer(corners, dtype=np.float64).reshape(-1, 3), np.frombuffer(sizes, dtype=np.int64),
-            np.frombuffer(codes, dtype=np.int8), lift, np.frombuffer(left, dtype=np.int64))
+            np.frombuffer(codes, dtype=np.int8), lift, split, np.frombuffer(left, dtype=np.int64))
 
 
 # A bar piece strays from its face by at most this share of its distance from the camera: with the floor's own
