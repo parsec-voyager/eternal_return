@@ -60,9 +60,11 @@ def frame(t, number, m, scene):
         middle = sum(box, Vector()) / 8.0
         if (middle - origin).length - max((c - middle).length for c in box) > reach:
             continue
-        # (A level shrunk to nothing in a fast climb has no inverse: nothing of it to hit)
-        inverse = matrix.inverted(None)
-        if inverse is None:
+        # (A level shrunk to nothing in a fast climb has no inverse: nothing of it to hit. inverted(None) raises all
+        # the same: None is taken as no fallback given)
+        try:
+            inverse = matrix.inverted()
+        except ValueError:
             continue
         trees.append((k, BVHTree.FromObject(o, depsgraph), matrix, inverse))
     columns, rows = GRID, max(2, GRID * scene.render.resolution_y // scene.render.resolution_x)
