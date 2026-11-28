@@ -1839,12 +1839,13 @@ class SubdivisionChart:
                 stack.append((path + (c,), sub, turn * (2 * As - ou), turn * (2 * At - ov), 2 * turn * B))
         return out
 
-    def _offsets(self, f, U, V, h, gi, gj):
-        """Irregular face f's points (U, V) + h (gi, gj) from its point at (U, V), over h (see Leaf.expansion())"""
+    def _offsets(self, f, U, V, h, gi, gj, floats=True):
+        """Irregular face f's points (U, V) + h (gi, gj) from its point at (U, V), over h (see Leaf.expansion()).
+        floats False: exactly whatever h (step()'s unit)"""
         shape = np.shape(gi)
         gi, gj = np.asarray(gi, dtype=float).ravel(), np.asarray(gj, dtype=float).ravel()
         out = np.zeros((len(gi), 3))
-        if h >= FLOAT_STEP:
+        if floats and h >= FLOAT_STEP:
             # On a level whose steps floats hold (2^-24 of the face and more: some 1e-8 of a step), every point in
             # floats, all at once, from the float tree (by a border, its pieces as deep as the steps need, their
             # corners' limit points at the lattice's own points), none from the exact tree: its walks to the regular
@@ -2536,18 +2537,41 @@ class SubdivisionChart:
         order = sorted(past, key=lambda s: -past[s])
         return d, free, order, X
 
-    def step(self, f, ur, vr, du, dv, small):
+    def step(self, f, ur, vr, du, dv, small, unit=None):
         """Faces f's points at (ur + small du, vr + small dv) from their points at (ur, vr), over small (see
         surface.BilinearChart.step()): ur and vr (t,), du and dv (t, ...), as (t, ..., 3). A regular face's from its
         patch's Taylor expansion about (ur, vr), every tile's at once (one product: a tile at a time, the motif levels
         of a smooth icosphere took 15 s to start); an irregular face's, where floats hold small (2^-24 of the face and
         more), from its points in floats, all at once, else a tile at a time from its leaves' exact expansions
-        (_offsets())."""
+        (_offsets()).
+
+        unit: the size the points are looked at from, in the faces' parameters (the world's unit: the drone's scale),
+        if that may be finer than the tiles. An irregular face's points in floats are good to some 1e-15 of the face,
+        whatever the step: a millionth of a tile of 2^-24 of it, and a tenth of the height of a drone 2^-45 of it.
+        So a coarse level's tiles (small 2^-14, say) under a drone that deep were each put a few hundredths of its
+        height off the surface, the whole level one way, and a few tenths once the drone had come down some more: a
+        slab over every finer level, the floor one flat color (the monkey's dive, 42 to 48 levels down, in half its
+        flights). Where floats don't hold unit, an irregular face's steps are exact whatever small."""
         f = np.asarray(f)
         ur, vr = np.asarray(ur, dtype=float), np.asarray(vr, dtype=float)
         du, dv = np.asarray(du, dtype=float), np.asarray(dv, dtype=float)
         out = np.zeros(du.shape + (3,))
         if not len(f):
+            return out
+        if unit is not None and unit < FLOAT_STEP <= small and not self.regular[f].all():
+            rest = np.flatnonzero(self.regular[f])
+            if len(rest):
+                out[rest] = self.step(f[rest], ur[rest], vr[rest], du[rest], dv[rest], small)
+            # Each face's tiles at once (a level's tiles on a face are stepped from one point of it): its leaves'
+            # expansions are worked out once for all of them. A tile at a time, a level of 40,000 took 6 s
+            h = Fraction(float(small))
+            rows = np.flatnonzero(~self.regular[f])
+            roots, group = np.unique(np.stack([f[rows].astype(float), ur[rows], vr[rows]], axis=1), axis=0,
+                                     return_inverse=True)
+            group = group.reshape(-1)
+            for k, (face, u, v) in enumerate(roots.tolist()):
+                mine = rows[group == k]
+                out[mine] = self._offsets(int(face), Fraction(u), Fraction(v), h, du[mine], dv[mine], floats=False)
             return out
         core = self.core()
         if core is not None and getattr(core, "step", None) is not None and du.size:

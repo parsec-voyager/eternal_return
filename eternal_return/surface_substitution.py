@@ -687,7 +687,8 @@ class Level:
         shape = lambda a: a.reshape(a.shape[:1] + extra)
         dv = ideal[..., 1] / shape(faces.ev_y[face])
         du = ideal[..., 0] - dv * shape(faces.ev_x[face])
-        offset = top.chart.step(face, ur, vr, du, dv, self.rule.shrink_float(self.d))
+        # (Good to the world's unit, the drone's scale: a coarse level's tiles are many times that)
+        offset = top.chart.step(face, ur, vr, du, dv, self.rule.shrink_float(self.d), unit=1 / world.N)
         return place.reshape((len(face),) + extra + (3,)) + self.scale * offset
 
     def reroot(self, limit=COEF_LIMIT):
@@ -1727,9 +1728,12 @@ def bar_span(motif, kind, mirror):
     return found
 
 
-# halve_off(): at most this many rounds of halving, and this many times the pieces it was given
+# halve_off(): at most this many rounds of halving, and this many times the pieces it was given, or HALVED_LEAST if
+# that's more: a coarse level's bar holding the view is one piece, or two, and four times that left it as far off
+# the surface under the drone as it came
 HALVINGS = 16
 HALVED_MOST = 4
+HALVED_LEAST = 64
 
 
 def halve_off(world, faces, level, ideal, counts, rows, codes, places, camera, height, check):
@@ -1768,17 +1772,25 @@ def halve_off(world, faces, level, ideal, counts, rows, codes, places, camera, h
         off = flat - true
         up = np.einsum("rj,rj->r", off, normal) * np.where(toward < 0.0, -1.0, 1.0)
         with np.errstate(over="ignore", invalid="ignore"):
-            distance = np.maximum(np.linalg.norm(true - camera, axis=1), height)
+            # A piece's distance is its nearest point's (its middle's less its reach), not its middle's: a piece wider
+            # than it's far (a coarse level's bar holding the view, cut to its box and no further) passes under the
+            # drone with its middle half a sight away, where it may be a thousand times as far off the surface. Held to
+            # its middle's distance, the Penrose sphere's coarsest level lay up to a hundredth of the drone's height
+            # over the surface under the drone when built, or a tenth under it: a slab over the finer levels a loop
+            # later, or a bar missing
+            reach = np.sqrt(np.einsum("rkj,rkj->rk", c, c).max(axis=1))
+            distance = np.maximum(np.linalg.norm(true - camera, axis=1) - reach, height)
             # Cut for the drone come down to height (SPLIT_AHEAD of it), measured for it as it is
             room = surface.push_room(np.abs(toward), distance, height)
             bad = ((up > surface.push_room(np.maximum(np.abs(toward) - height * (1.0 / SPLIT_AHEAD - 1.0), 0.0),
                                            distance, height))
                    | (np.linalg.norm(off, axis=1) > BAR_FLATNESS * distance))
         bad &= counts >= 3
-        # At most HALVED_MOST times the pieces it was given, the worst halved first
+        # At most HALVED_MOST times the pieces it was given (HALVED_LEAST at least), the worst halved first
         pieces = sum(len(part[1]) for part in done) + len(counts)
-        if bad.sum() > max(HALVED_MOST * given - pieces, 0):
-            worst = np.flatnonzero(bad)[np.argsort(-(up / room)[bad])[:max(HALVED_MOST * given - pieces, 0)]]
+        most = max(max(HALVED_MOST * given, HALVED_LEAST) - pieces, 0)
+        if bad.sum() > most:
+            worst = np.flatnonzero(bad)[np.argsort(-(up / room)[bad])[:most]]
             bad = np.zeros_like(bad)
             bad[worst] = True
         keep = np.flatnonzero(~bad)
@@ -2626,12 +2638,15 @@ def holds(world, height, lift):
     return height + lift
 
 
-def urgent_below(world, height):
+def urgent_below(world, level, height):
     """How low the drone may come (map units, this world) before a level built for it at height is wrong (worth():
-    URGENT_SHARE of missing), so it's built again before what's merely due: on curved faces, STALE_HEIGHT times lower
-    (levels drawn whole for a drone thousands of times higher, never built again as it came down and then only as a
-    refresh, stood up through the finer levels as slabs: the knot). None for flat faces."""
-    if world.topology.chart.flat_cells:
+    URGENT_SHARE of missing), so it's built again before what's merely due: with a tile on a face that bends,
+    STALE_HEIGHT times lower (levels drawn whole for a drone thousands of times higher, never built again as it came
+    down and then only as a refresh, stood up through the finer levels as slabs: the knot). None with every tile on a
+    flat face, whose pieces lie on it at any height. By the faces' bend, not the chart's kind: a quad mesh's twisted
+    faces bend as a smooth chart's do (the Penrose sphere's coarsest level, cut for a drone 150 times higher, stood
+    half the drone's height over the floor: half the view one flat color, four times in a dive)."""
+    if not len(level.face) or not world.topology.chart.bend_norms()[level.face].any():
         return None
     return height / STALE_HEIGHT
 
@@ -2672,7 +2687,7 @@ def built_level(world, faces, level, motifs, coarse, foot, center, reach, camera
     record = Drawn(level.world_text, world.n, center.copy(), window, 1.0, cover, edges, coarse,
                    np.array(camera, dtype=float) if near else None, cut_for if split else None,
                    empty=coarse and not len(sizes), sizes=sizes,
-                   holds=holds(world, height, lift), urgent=urgent_below(world, height))
+                   holds=holds(world, height, lift), urgent=urgent_below(world, level, height))
     return (corners - center).astype(np.float32), record, level
 
 

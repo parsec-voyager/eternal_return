@@ -386,9 +386,10 @@ class BilinearChart:
             d, free, past = nearest_in_triangle(a, b, r, -big_float(I), -big_float(J), big_float(N - I - J))
         return d, free, past, d[0] * a + d[1] * b + d[0] * d[1] * w * inv_n
 
-    def step(self, f, ur, vr, du, dv, small):
+    def step(self, f, ur, vr, du, dv, small, unit=None):
         """Faces f's points at (ur + small du, vr + small dv) from their points at (ur, vr), over small: ur and vr (t,),
-        du and dv (t, ...), as (t, ..., 3). Exact for a bilinear patch: du eu + dv ev + (ur dv + vr du + small du dv) w."""
+        du and dv (t, ...), as (t, ..., 3). Exact for a bilinear patch: du eu + dv ev + (ur dv + vr du + small du dv) w
+        (so good to any unit: a smooth chart's is asked for it, subdivision.SubdivisionChart.step())."""
         extra = (1,) * (du.ndim - 1)
         shape = lambda a: a.reshape(a.shape[:1] + extra)
         vec = lambda a: a[f].reshape((len(f),) + extra + (3,))
