@@ -50,6 +50,7 @@ flying (hold_heap()), what has come through a collection of the younger generati
 (gc.freeze()): the caches the engines keep are long-lived, and a full collection then goes over only what's new.
 """
 
+import contextlib
 import functools
 import gc
 import inspect
@@ -180,6 +181,23 @@ def give_way():
             return
         _free.wait(GIVE_WAY_MOST)
         _last_wait.at = time.perf_counter()
+
+
+@contextlib.contextmanager
+def waiting():
+    """Round a wait of the main thread's for something a worker is doing (a level it's cutting, surface_substitution's
+    tiles()): while it lasts the workers don't give way, as if the main thread had left its Python. Giving way to a
+    main thread that was waiting for it, a worker did GIVE_WAY_EVERY of work for each GIVE_WAY_MOST it waited, a
+    hundredth of its speed: a cut of 40 ms took 4 s with the flight frozen (a tick of 2 to 6 s, in a third of the
+    dives on the smooth Penrose monkey). On a worker thread, nothing."""
+    held = threading.get_ident() == _main and _busy > 0 and not _free.is_set()
+    if held:
+        _free.set()
+    try:
+        yield
+    finally:
+        if held and _busy > 0:
+            _free.clear()
 
 
 def _take(extra=False):

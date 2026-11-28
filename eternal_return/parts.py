@@ -1028,8 +1028,9 @@ def exact_ratio(settings, shape, window):
     return max(float(setting(settings, "exact_from")), window / room)
 
 
-def settle(obj, camera_world, budget=BUILD_BUDGET, view=None):
-    """At the end of a tick: give the instanced levels the drone's height wants level objects, build those never
+def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
+    """At the end of a tick (flying), or when a flight starts or a map is made: give the instanced
+    levels the drone's height wants level objects, build those never
     built or which the drone has moved "margin" of their cells from (as many as budget seconds allow; measured ahead
     of it as it flies the way the view looks, view: the camera's rotation in the world; see LEAD_MOST), put every
     level object where its level is in today's map, and sink each piece by how far it is (fade()), or with the view's
@@ -1140,10 +1141,13 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None):
     # asked for now is written (soon)
     ground = lattice.ground(obj, world, camera, q)
     velocity = state.motion.velocity(world, text, ground, h, start, lattice.transform)
-    # Once something is drawn, a lattice that can (lattice.pieces_job()) has its builds done on the worker thread: the
-    # level stays as it was built until the new build is taken in a later tick (above). A flight's start, or a file just
-    # loaded, builds here, budget seconds a tick, as does a level whose last build there failed.
-    worker = background.enabled and any(_built.get(o.name) is not None for o in by_level.values())
+    # In flight, or once something is drawn, a lattice that can (lattice.pieces_job()) has its builds done on the
+    # worker thread: the level stays as it was built until the new build is taken in a later tick (above). A flight's
+    # start, or a file just loaded, builds here, budget seconds a tick, as does a level whose last build there failed.
+    # (Not a flight with nothing drawn: that's a fast dive that has outrun its builds, and the one built here waited
+    # for its level's tiles, being cut on a worker for the floor: a tick of 1 to 5 s, in a third of the smooth
+    # Penrose monkey's dives.)
+    worker = background.enabled and (flying or any(_built.get(o.name) is not None for o in by_level.values()))
     wait = state.motion.wait("parts") if worker and state.on_worker else 0.0
     soon = ground + velocity * wait
     speed = float(np.linalg.norm(velocity))

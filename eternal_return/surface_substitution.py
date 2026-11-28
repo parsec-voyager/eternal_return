@@ -1124,7 +1124,9 @@ def tiles(st, world, faces, d, center, window):
                 for j in range(k + 1, d + 1):
                     st.cutting[j] = done
                 break
-        busy.wait()
+        # (The main thread's wait, when a build's done in the tick: the worker cutting isn't to give way to it)
+        with background.waiting():
+            busy.wait()
     try:
         # Each level cut as wide as it's wanted, and as any finer one cut from it (its children reach only as far)
         now = time.perf_counter()

@@ -1370,7 +1370,7 @@ class FlightFeatures:
         for obj in self.sphere_maps():
             surface.settle(obj, camera_matrix.translation, start=False)
             if parts.is_parts(obj):
-                parts.settle(obj, camera_matrix.translation, view=camera_matrix.to_3x3())
+                parts.settle(obj, camera_matrix.translation, view=camera_matrix.to_3x3(), flying=True)
 
     def refresh_fractals(self, camera_location, camera_matrix=None):
         """Bring the endless fractals' level objects up to date for the drone camera at camera_location (see
