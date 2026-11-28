@@ -1383,6 +1383,18 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
         return np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros(0, np.int8), False, lift, cover
     outlined, cores = motifs
     rule = level.rule
+    # A plain level's tiles drawn whole, by the core (Rust), and here only those it leaves: the ones whose bars are
+    # cut into pieces
+    only = None
+    drawn = None if box else core_plain_bars(world, faces, level, motifs, center, window, camera, outline_within, height)
+    if drawn is not None:
+        corners, sizes, codes, lift, left = drawn
+        if len(sizes):
+            out_corners.append(corners)
+            out_sizes.append(sizes)
+            out_codes.append(codes)
+        only = np.zeros(len(level.face), dtype=bool)
+        only[left] = True
     rots = level.rot.astype(np.int64)
     top = world.topology
     twist = top.chart.bend_norms()
@@ -1390,6 +1402,8 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
     for kind in rule.kinds:
         for mirror in (False, True):
             every = np.flatnonzero((level.kind == kind) & (level.mirror == mirror))
+            if only is not None:
+                every = every[only[every]]
             if not len(every):
                 continue
             # Each tile's middle, and how far its corners can be from it (map units): only those that can reach the
@@ -1610,6 +1624,63 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
         return np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros(0, np.int8), split_any, lift, cover
     return (np.concatenate(out_corners), np.concatenate(out_sizes), np.concatenate(out_codes), split_any, lift,
             cover)
+
+
+def core_plain_bars(world, faces, level, motifs, center, window, camera, outline_within, height):
+    """level_bars()'s tiles drawn whole (no box), by the core: (corners (m, 3), sizes, codes, the lift, and the rows of
+    the tiles it left: those to cut into pieces, across a side of their face, or whose expansion strays from a
+    curved surface). Each tile's place and frame times its prototile's bars, as there, in Rust and without Python's
+    lock: a plain level is some 15,000 tiles, and what numpy made of them between the chart's kernels was a third of
+    a smooth map's floor builds and most of a flat one's. None where the core can't: no core with it, or a chart it
+    hasn't (a flat one's of a map with no rule of its: square cells)."""
+    native = getattr(_native, "level_plain_bars", None)
+    top = world.topology
+    chart = top.chart
+    if native is None:
+        return None
+    if chart.flat_cells:
+        handle = faces.core(top) if hasattr(faces, "core") else None
+        ask = lambda call: call()
+    else:
+        handle = chart.core()
+        ask = lambda call: chart._core_ask(handle, call)
+    if handle is None:
+        return None
+    rule = level.rule
+    rows = np.arange(len(level.face))
+    face = np.ascontiguousarray(level.face, dtype=np.int64)
+    place, ur, vr = level.face_params(world, faces, rows)
+    floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+    sides = tuple(floats(a) for a in level.face_sides(faces, rows)) if faces.clip else None
+    outlined, cores = motifs
+    present = sorted({(int(k), bool(m)) for k, m in zip(level.kind.tolist(), level.mirror.tolist())})
+
+    def bars(motif):
+        out = []
+        for kind, mirror in present:
+            polygons, counts, codes, flat, _middles, _by_size = motif_bars(motif, kind, mirror)
+            out.append((kind, mirror, floats(polygons), np.ascontiguousarray(counts, dtype=np.int64),
+                        np.ascontiguousarray(codes, dtype=np.int8), int(polygons.shape[1]),
+                        float(bar_span(motif, kind, mirror)), np.ascontiguousarray(outermost(flat), dtype=np.int64)))
+        return out
+
+    arguments = (handle, face, np.ascontiguousarray(level.kind, dtype=np.int64),
+                 np.ascontiguousarray(level.rot, dtype=np.int64), np.ascontiguousarray(level.mirror, dtype=np.uint8),
+                 floats(level.rel), floats(place), floats(ur), floats(vr), floats(faces.ev_x[face]),
+                 floats(faces.ev_y[face]), floats(faces.sigma_hi[face]), floats(chart.bend_norms()[face]), sides,
+                 [int(k) for k in rule.kinds], floats(rule.orient), floats(rule.middles), floats(rule.radii),
+                 float(level.scale), float(rule.shrink_float(level.d)), 1 / world.N, bars(outlined),
+                 None if cores is outlined else bars(cores), tuple(float(c) for c in center), float(window),
+                 None if camera is None else tuple(float(c) for c in camera), float(outline_within), float(height),
+                 (BAR_FLATNESS, surface.PUSH_SHARE, PUSH_STEP, surface.PUSH_LEAST_HEIGHT,
+                  math.sin(surface.PUSH_LEAST_ANGLE), SPLIT_AHEAD))
+    try:
+        corners, sizes, codes, lift, left = ask(lambda: native(*arguments))
+    except (ValueError, OverflowError):
+        # (a chart's corner the core leaves to this side, a number past a float: all of it here)
+        return None
+    return (np.frombuffer(corners, dtype=np.float64).reshape(-1, 3), np.frombuffer(sizes, dtype=np.int64),
+            np.frombuffer(codes, dtype=np.int8), lift, np.frombuffer(left, dtype=np.int64))
 
 
 # A bar piece strays from its face by at most this share of its distance from the camera: with the floor's own
