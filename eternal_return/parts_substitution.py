@@ -228,6 +228,12 @@ def core_near(world, faces, level, center, reach):
     return near_of(arrays, width, level)
 
 
+# core_given(): odd 64-bit numbers a copy's face and ring coefficients are mixed by, into one number to tell copies
+# apart by (wrapping: any five that differ almost surely mix apart, and it's checked)
+COPY_MIX = np.array([0x9E3779B97F4A7C15, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9, 0xD6E8FEB86659FD93, 0xFF51AFD7ED558CCD],
+                    dtype=np.uint64)
+
+
 def core_given(world, faces, level, rows):
     """lattice_near()'s corners and edges of tiles rows by the core, from their corners' places and normals worked out
     here: on a map whose chart isn't flat, the chart's points are this side's (subdivision.py) and what's whole
@@ -243,8 +249,20 @@ def core_given(world, faces, level, rows):
     corners = prototiles_of(level.rule).corners if faces.clip else CORNERS
     rel = level.coef[rows][:, None, :] + corners[kind, rot, mirror]
     ideal = np.stack([rel @ level.rule.basis_x, rel @ level.rule.basis_y], axis=-1)
-    places = level.map_points(world, faces, rows, ideal)
-    normals = copy_normals(world, faces, level, rows, ideal)
+    # A corner is three or four tiles' (its copies: one ring point from one face's root, so one place and one normal):
+    # each is worked out once, for the first of its copies, and handed to them all. Every copy's own, the chart's steps
+    # and derivatives were half of a smooth Penrose map's 3D parts' builds.
+    width = rel.shape[1]
+    keys = np.concatenate([np.repeat(level.face[rows].astype(np.int64), width)[:, None], rel.reshape(-1, 4)], axis=1)
+    # (Told apart by one number mixed of the five, checked: sorting the rows themselves took as long as it saved)
+    mixed = (keys.view(np.uint64) * COPY_MIX).sum(axis=1)
+    _mixed, first, copy_of = np.unique(mixed, return_index=True, return_inverse=True)
+    if not np.array_equal(keys[first][copy_of], keys):
+        _keys, first, copy_of = np.unique(np.ascontiguousarray(keys).view(np.dtype((np.void, 40))),
+                                          return_index=True, return_inverse=True)
+    own, once = rows[first // width], ideal.reshape(-1, 1, 2)[first]
+    places = level.map_points(world, faces, own, once)[:, 0][copy_of.reshape(-1)]
+    normals = copy_normals(world, faces, level, own, once)[copy_of.reshape(-1)]
     row = np.ascontiguousarray
     arrays, width = SS._native.level_lattice_given(
         faces.core(world.topology, flat=False), lattice, level.d, row(level.face, dtype=np.int64),
