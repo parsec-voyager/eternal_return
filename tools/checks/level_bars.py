@@ -1,13 +1,13 @@
-"""Recorded floor builds (tools/probes/record_builds.py) run with a level's whole tiles drawn by the core
-(surface_substitution.core_plain_bars(): Rust) and by the Python alone, the two answers held against each other.
+"""Recorded floor builds (tools/probes/record_builds.py) run with their levels' bars drawn by the core
+(surface_substitution.core_bars(): Rust) and by the Python alone, the two answers held against each other.
 
-    <Blender's python> -I tools/checks/plain_bars.py --core <folder> <folder of recordings> [...]
+    <Blender's python> -I tools/checks/level_bars.py --core <folder> <folder of recordings> [...]
 
---core: where an eternal_return_core wheel with level_plain_bars is unpacked.
+--core: where an eternal_return_core wheel with level_bars is unpacked (0.7.0 on).
 
-The core draws its tiles first and the Python the rest after, so the polygons come in another order than the
-Python's alone: they're compared as sets (each polygon its corner count, color code and corners, sorted by count,
-code and middle), the furthest any corner is apart given as a share of its build's reach, with the records' cover,
+The core's polygons come in another order than the Python's, so they're compared as sets (each polygon its corner
+count, color code and corners, sorted by count, code and middle), without the corners that add nothing to one
+(outline()); the furthest any corner is apart is given as a share of its build's reach, with the records' cover,
 split height and the height the level holds down to. Also what each way costs (each build twice over, the second
 time counted) and how many tiles the core left to the Python. PASS or FAIL at the end.
 """
@@ -25,20 +25,44 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 PACKAGE = "eternal_return"
 # Corners may be this share of their build's reach apart (they're float32 from the build's middle)
 APART = 1e-6
+# A corner adds nothing to its polygon when it's this near the line between its neighbors (outline(): the cross
+# product of the two sides there, as a share of the polygon's size squared)
+STRAIGHT = 1e-9
+
+
+def outline(corners):
+    """A polygon's corners without those that add nothing to it (one given twice, one on the line between its
+    neighbors), from the first of them in the corners' own order (x, then y, then z): where a cut falls on a
+    corner, which piece gets a corner there is the last bit's, and the Python and the core cut it either way"""
+    corners = [c for c in corners]
+    size = max(float(np.abs(np.asarray(corners)).max()), 1e-300) if corners else 1.0
+    changed = True
+    while changed and len(corners) > 3:
+        changed = False
+        for k in range(len(corners)):
+            before, here, after = corners[k - 1], corners[k], corners[(k + 1) % len(corners)]
+            if np.linalg.norm(np.cross(here - before, after - here)) <= STRAIGHT * size * size:
+                del corners[k]
+                changed = True
+                break
+    first = min(range(len(corners)), key=lambda k: tuple(np.round(corners[k] / size, 9))) if corners else 0
+    return np.array(corners[first:] + corners[:first]).reshape(-1, 3)
 
 
 def polygons(corners, sizes, codes):
-    """A build's polygons in an order of their own: (corner count, code, corners), by count, code and middle"""
+    """A build's polygons in an order of their own: (corner count, code, corners), by count, code and middle, each
+    as its outline()"""
     corners = np.asarray(corners, dtype=float)
     codes = np.asarray(codes)
     starts = np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(int)
-    middles = np.array([corners[a:a + n].mean(axis=0) if n else np.zeros(3)
-                        for a, n in zip(starts, sizes)]).reshape(-1, 3)
-    if not len(sizes):
+    found = [outline(corners[a:a + n]) for a, n in zip(starts, sizes)]
+    if not found:
         return []
+    middles = np.array([own.mean(axis=0) if len(own) else np.zeros(3) for own in found]).reshape(-1, 3)
+    counts = np.array([len(own) for own in found])
     order = np.lexsort((np.round(middles[:, 2], 6), np.round(middles[:, 1], 6), np.round(middles[:, 0], 6), codes,
-                        sizes))
-    return [(int(sizes[i]), int(codes[i]), corners[starts[i]:starts[i] + sizes[i]]) for i in order]
+                        counts))
+    return [(int(counts[i]), int(codes[i]), found[i]) for i in order]
 
 
 def main():
@@ -53,7 +77,7 @@ def main():
     background = importlib.import_module(PACKAGE + ".background")
     ss = importlib.import_module(PACKAGE + ".surface_substitution")
     background.enabled = False
-    native = ss.core_plain_bars
+    native = ss.core_bars
     used = {"asked": 0, "drew": 0, "left": 0}
 
     def counted(*arguments):
@@ -82,7 +106,7 @@ def main():
                 call = pickle.load(f)["call"]
             answers = {}
             for way, hook in (("python", lambda *arguments: None), ("core", counted)):
-                ss.core_plain_bars = hook
+                ss.core_bars = hook
                 for _round in range(2):
                     function, arguments = background.loads(call)
                     start = time.perf_counter()
@@ -109,7 +133,7 @@ def main():
                 worst = max(worst, apart)
                 compared += len(a)
     if used["asked"] and not used["drew"]:
-        print("the core drew nothing: no core given (--core), or one without level_plain_bars")
+        print("the core drew nothing: no core given (--core), or one without level_bars")
     print(f"{'PASS' if builds and not different else 'FAIL'} ({builds} builds, {compared} polygons the same, the "
           f"furthest corner {worst:.2g} of its build's reach apart; the core drew {used['drew']} of {used['asked']} "
           f"levels asked and left {used['left']} tiles; the Python alone {1e3 * seconds['python']:.0f} ms, with the "

@@ -336,7 +336,8 @@ def make_operator(m, events, clock, snap, click_select=None, moved=None, out=Non
             for obj in m.sphere.sphere_objects(bpy.context.scene) + m.surface.surface_objects(bpy.context.scene):
                 m.surface.settle(obj, camera.translation, **mid)
                 if m.parts.is_parts(obj):
-                    m.parts.settle(obj, camera.translation, view=camera.to_3x3())
+                    flying = {"flying": True} if "flying" in inspect.signature(m.parts.settle).parameters else {}
+                    m.parts.settle(obj, camera.translation, view=camera.to_3x3(), **flying)
             bpy.context.view_layer.update()
         return raw_snap()
 

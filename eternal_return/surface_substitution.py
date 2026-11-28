@@ -1383,12 +1383,11 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
         return np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros(0, np.int8), False, lift, cover
     outlined, cores = motifs
     rule = level.rule
-    # A plain level's tiles drawn whole, by the core (Rust), and here only those it leaves: the ones whose bars are
-    # cut into pieces
+    # The level's bars by the core (Rust), and here only the tiles it leaves (none, as it is)
     only = None
-    drawn = None if box else core_plain_bars(world, faces, level, motifs, center, window, camera, outline_within, height)
+    drawn = core_bars(world, faces, level, motifs, center, window, box, camera, outline_within, height, cover_reach)
     if drawn is not None:
-        corners, sizes, codes, lift, split_any, left = drawn
+        corners, sizes, codes, lift, split_any, cover, left = drawn
         if len(sizes):
             out_corners.append(corners)
             out_sizes.append(sizes)
@@ -1626,14 +1625,14 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
             cover)
 
 
-def core_plain_bars(world, faces, level, motifs, center, window, camera, outline_within, height):
-    """level_bars()'s tiles drawn whole (no box), by the core: (corners (m, 3), sizes, codes, the lift, and the rows of
-    the tiles it left: those to cut into pieces, across a side of their face, or whose expansion strays from a
-    curved surface). Each tile's place and frame times its prototile's bars, as there, in Rust and without Python's
-    lock: a plain level is some 15,000 tiles, and what numpy made of them between the chart's kernels was a third of
-    a smooth map's floor builds and most of a flat one's. None where the core can't: no core with it, or a chart it
-    hasn't (a flat one's of a map with no rule of its: square cells)."""
-    native = getattr(_native, "level_plain_bars", None)
+def core_bars(world, faces, level, motifs, center, window, box, camera, outline_within, height, cover_reach):
+    """level_bars() by the core: (corners (m, 3), sizes, codes, the lift, whether a bar was cut into pieces, the cover,
+    and the rows of the tiles it left for here: none, as it is). Each tile's place and frame times its prototile's
+    bars, the bars to cut cut, as there, in Rust and without Python's lock: a plain level is some 15,000 tiles, and
+    what numpy made of them between the chart's kernels was a third of a smooth map's floor builds and most of a
+    flat one's. None where the core can't: no core with it, or a chart it hasn't (a flat one's of a map with no
+    rule of its: square cells)."""
+    native = getattr(_native, "level_bars", None)
     top = world.topology
     chart = top.chart
     if native is None:
@@ -1675,13 +1674,14 @@ def core_plain_bars(world, faces, level, motifs, center, window, camera, outline
                  None if camera is None else tuple(float(c) for c in camera), float(outline_within), float(height),
                  (BAR_FLATNESS, surface.PUSH_SHARE, PUSH_STEP, surface.PUSH_LEAST_HEIGHT,
                   math.sin(surface.PUSH_LEAST_ANGLE), SPLIT_AHEAD))
+    reach = None if cover_reach is None else float(cover_reach)
     try:
-        corners, sizes, codes, lift, split, left = ask(lambda: native(*arguments))
+        corners, sizes, codes, lift, split, cover, left = ask(lambda: native(*arguments, bool(box), reach))
     except (ValueError, OverflowError):
         # (a chart's corner the core leaves to this side, a number past a float: all of it here)
         return None
     return (np.frombuffer(corners, dtype=np.float64).reshape(-1, 3), np.frombuffer(sizes, dtype=np.int64),
-            np.frombuffer(codes, dtype=np.int8), lift, split, np.frombuffer(left, dtype=np.int64))
+            np.frombuffer(codes, dtype=np.int8), lift, split, cover, np.frombuffer(left, dtype=np.int64))
 
 
 # A bar piece strays from its face by at most this share of its distance from the camera: with the floor's own
