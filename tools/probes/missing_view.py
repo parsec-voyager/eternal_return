@@ -11,17 +11,26 @@ builds again only the floor levels missing or no longer covering the drone, not 
 (outlines round where the camera is now, finer cuts, trims), whose detail changed the picture by some 3% at every
 sample without anything missing. MISSING lines (and which levels the settle added or built again); MISSING_OUT gets
 the worst samples as live|settled pictures. The settle builds what was missing, so the flight goes on from a fully
-built map after a sample (fewer misses after it than a real flight would have): compare versions on the same plan."""
+built map after a sample (fewer misses after it than a real flight would have): compare versions on the same plan.
+
+With MISSING_WHY (a share of the view, e.g. 0.04), a sample missing that much says which objects the missing pixels
+are (WHY lines): the settled picture rendered again with each kind hidden in turn (floor levels, 3D frames' instanced
+levels, giant levels), then each object of a kind holding over a tenth of them, each with how its live build stood: a
+frames level's distance from the drone in its cells against its reach, its cells in drone heights and whether a build
+for it was waiting or running on a worker (and since when); a giant level's window, how far the view had outgrown it.
+Some 0.3 s a render, a few dozen at such a sample."""
 
 import importlib
 import math
 import os
+import time
 
 import numpy as np
 
 EVERY = int(os.environ.get("MISSING_EVERY", "90"))
 FROM = float(os.environ.get("MISSING_FROM", "1.0"))
 ROUNDS = int(os.environ.get("MISSING_ROUNDS", "40"))
+WHY = float(os.environ.get("MISSING_WHY", "inf"))
 CHANGED = 0.12
 ROWS = []
 
@@ -80,6 +89,7 @@ def frame(t, number, m, scene):
 
     live = _render(scene, os.path.join(out, "_live.png"))
     before = levels()
+    stood = live_builds(m, maps, parts, bg, package) if math.isfinite(WHY) else ({}, [])
     saved = (bg.enabled, ss.BUILD_BUDGET, parts.BUILD_BUDGET, ss.stale)
     try:
         bg.enabled, ss.BUILD_BUDGET, parts.BUILD_BUDGET, ss.stale = False, 60.0, 60.0, covering_only
@@ -100,6 +110,8 @@ def frame(t, number, m, scene):
     ROWS.append((t, number, share))
     print(f"MISSING t={t:.2f} f{number}: {100 * share:.1f}% of the view; the settle added {added}, built again "
           f"{rebuilt}", flush=True)
+    if share >= WHY:
+        why(scene, maps, parts, ss, live, settled, out, number, stood, before, after)
     if share >= max(r[2] for r in ROWS) and share > 0.01:
         h, w = live.shape[:2]
         both = np.zeros((h, 2 * w + 8, 4), np.float32)
@@ -112,6 +124,108 @@ def frame(t, number, m, scene):
         image.file_format = 'PNG'
         image.save()
         bpy.data.images.remove(image)
+
+
+def live_builds(m, maps, parts, bg, package):
+    """How each 3D frames level's live build stood, before the settle: (level key -> a note, the maps' notes)"""
+    clip = importlib.import_module(package + ".sphere").drone_clip_end()
+    notes, heads = {}, []
+    now = time.perf_counter()
+    for obj in maps:
+        state = parts._maps.get(obj.name)
+        if state is None or state.boundary is None:
+            continue
+        lattice = parts.lattice_of(obj)
+        world = lattice.world(obj)
+        text = world.text()
+        camera, q, h = lattice.camera(obj, world, m.drone_camera.matrix_world.translation)
+        clip_end = clip / float(np.linalg.norm(lattice.world_vector(obj, (1.0, 0.0, 0.0))))
+        heads.append(f"{obj.name}: boundary {state.boundary}, h {h:.3g}, descent {state.motion.descent:+.1f}, parts "
+                     f"wait {state.motion.wait('parts'):.3f} s")
+        # A giant level's window: how far the view had outgrown it (its distance from the window's middle plus the
+        # clip end, over its reach)
+        for d, built in state.exact.items():
+            offset, scale = lattice.transform(world, text, built)
+            at = (camera - offset) / scale - built.center
+            outgrown = (float(np.linalg.norm(at)) + clip_end / scale) / built.levels[d][0]
+            notes[("giant", d)] = f"live: window outgrown {outgrown:.2f}x"
+        # An instanced level's: the drone's distance from its middle, in its cells, against its reach
+        ground = lattice.ground(obj, world, camera, q)
+        below = lattice.below(obj, world, q)
+        owner = parts.jobs_owner(obj)
+        for o in obj.children:
+            level = o.get(parts.LEVEL_KEY)
+            if o.get(parts.OWNER_KEY) != obj.name or level is None:
+                continue
+            level = int(level)
+            key = (owner, level)
+            job = "running" if bg.running(key) else "waiting" if bg.pending(key) else "none"
+            asked = state.asked.get(level)
+            if asked is not None:
+                job += f", asked {now - asked:.2f} s ago"
+            built = parts._built.get(o.name)
+            if built is None:
+                notes[("frames", level)] = f"live: unbuilt; job {job}"
+                continue
+            offset, scale = lattice.transform(world, text, built)
+            cell = lattice.cell_sizes(world, [level], below)[level]
+            notes[("frames", level)] = (f"live: {built.away((ground - offset) / scale):.1f} of {built.radius:.0f} "
+                                        f"cells out, cells {cell / h:.2g} h; job {job}")
+    return notes, heads
+
+
+def why(scene, maps, parts, ss, live, settled, out, number, stood, before, after):
+    """Which of the settled picture's objects the missing pixels are (see MISSING_WHY): each kind hidden in turn, then
+    each object of a kind holding over a tenth of them, by the share of the missing pixels hiding it changes"""
+    notes, heads = stood
+    missing = np.abs(live - settled).max(axis=2) > CHANGED
+    total = max(int(missing.sum()), 1)
+    kinds = {"floor": [], "frames": [], "giant": []}
+    keys = {}
+    for obj in maps:
+        state = parts._maps.get(obj.name)
+        giant = {name: d for d, name in (state.exact_objects.items() if state is not None else ())}
+        st = ss._states.get(obj.name)
+        floor = {entry[0].name: d for d, entry in (st.drawn.items() if st else ()) if entry is not None
+                 and entry[0] is not None}
+        for o in obj.children:
+            if o.hide_render:
+                continue
+            if o.get(ss.LEVEL_KEY) == obj.name:
+                kinds["floor"].append(o)
+                keys[o.name] = ("floor", floor.get(o.name))
+            elif o.get(parts.OWNER_KEY) == obj.name and o.get(parts.LEVEL_KEY) is not None:
+                kinds["frames"].append(o)
+                keys[o.name] = ("frames", int(o[parts.LEVEL_KEY]))
+            elif o.get(parts.EXACT_KEY) == obj.name:
+                kinds["giant"].append(o)
+                keys[o.name] = ("giant", giant.get(o.name))
+
+    def share_of(objects):
+        for o in objects:
+            o.hide_render = True
+        try:
+            picture = _render(scene, os.path.join(out, "_why.png"))
+        finally:
+            for o in objects:
+                o.hide_render = False
+        return float(((np.abs(picture - settled).max(axis=2) > CHANGED) & missing).sum() / total)
+
+    lines = []
+    for kind, part in sorted(((k, share_of(objects)) for k, objects in kinds.items() if objects),
+                             key=lambda kp: -kp[1]):
+        found = []
+        for o in (kinds[kind] if part > 0.1 else ()):
+            each = share_of([o])
+            if each > 0.02:
+                key = keys[o.name]
+                settle = ("left it" if before.get(key) == after.get(key) else "built it again" if key in before
+                          else "added it")
+                note = "; ".join(s for s in (notes.get(key), "the settle " + settle) if s)
+                found.append((each, f"{key[0]} {key[1]} {100 * each:.0f}% ({note})"))
+        lines.append(f"{kind} {100 * part:.0f}%" + (": " + "; ".join(s for _e, s in sorted(found, reverse=True))
+                                                     if found else ""))
+    print(f"WHY f{number}: {', '.join(lines)} | {'; '.join(heads)}", flush=True)
 
 
 def report(out):
