@@ -185,6 +185,15 @@ class Motion:
         """How long a build of engine's asked for now will take to be taken, as far as building ahead goes (s)"""
         return min(self.latency.get(engine, LATENCY_FIRST), LATENCY_MOST)
 
+    def travel(self, seconds):
+        """How far the drone flies in seconds from now, in seconds of its velocity now (velocity()): its speed in
+        heights holds, so in map units it goes with its height, e^(descent t). Taken as the velocity times seconds,
+        climbing 25 levels a second, a build that took 0.08 s had the drone twice as far on as that said, and the
+        finest 3D parts' levels were built 12 to 30 of their cells behind it (their reach 14); diving, builds went
+        past where the drone got to (the smooth Penrose monkey's dive missed 12 to 13% of the view, 4.4% with this)"""
+        x = self.descent * seconds
+        return seconds * math.expm1(x) / x if abs(x) > 1e-9 else seconds
+
     def took(self, engine, seconds):
         """A build of engine's was taken seconds after it was asked for"""
         latency = self.latency.get(engine, LATENCY_FIRST)

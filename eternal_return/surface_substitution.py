@@ -2462,7 +2462,8 @@ def settle(obj, camera_world, start=True):
     velocity = st.motion.velocity(world, text, foot, height, now, surface.transform)
     wait = st.motion.wait("floor") if background.enabled and not first else 0.0
     speed = float(np.linalg.norm(velocity))
-    ahead = velocity * wait
+    flown = st.motion.travel(wait)                         # how far the drone flies in the wait, in s of velocity
+    ahead = velocity * flown
     foot_soon = tuple((foot + ahead).tolist())
     camera_soon = tuple((np.asarray(camera, dtype=float) + ahead).tolist())
 
@@ -2472,8 +2473,8 @@ def settle(obj, camera_world, start=True):
         flight), how far it reaches (its window and slack) and how far its middle is past where the drone will be"""
         window = drawn_window(d)
         margin = (BUILD_SLACK - 1.0) * window
-        past = min(margin, speed * wait)
-        lead = speed * wait + past
+        past = min(margin, speed * flown)
+        lead = speed * flown + past
         return (foot + velocity * (lead / speed) if lead else foot), window + margin, past
 
     # What the worker threads have finished, and the giant levels, read here (giant_tint()), kept round where the drone

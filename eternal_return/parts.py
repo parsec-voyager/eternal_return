@@ -1132,12 +1132,16 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     # is, from the dive's rate, d(ln h)/dt. A level is wanted (wanted_levels()) once the one level_step coarser has
     # cells of h / fade[1] (or "fine"). Climbing, the next giant levels to rise, the same way: each with how long until
     # its cells are under exact_from drone heights, so that it's handed over then (with no instances built, a rising
-    # level stayed giant up to RISING_LATE past that, its window outgrown by the view).
+    # level stayed giant up to RISING_LATE past that, its window outgrown by the view, then went over unbuilt). All
+    # those due within EARLY_TIME (a level's cells are lattice.ratio times the next finer's, one more for a chart's
+    # stretch), not EARLY_MOST: climbing 25 levels a second, the next two came within 0.08 s, less than a build's
+    # wait, and rising levels went over unbuilt, a piece by the camera missing, up to a third of the view.
     early = {}
     rate = state.motion.descent
     if wanted and background.enabled and state.on_worker and rate > 0.0:
-        rises = [k for k in range(boundary - 1, first - 1, -1) if k not in rising and drawn(lattice, k, first)]
-        rises = rises[:EARLY_MOST]
+        span = math.ceil(rate * EARLY_TIME / math.log(lattice.ratio)) + 1
+        rises = [k for k in range(boundary - 1, max(first, boundary - span) - 1, -1)
+                 if k not in rising and drawn(lattice, k, first)]
         for k, cell in lattice.cell_sizes(world, rises, below).items():
             until = math.log(cell / (exact_from * h)) / rate if cell > 0.0 else 0.0
             if until <= EARLY_TIME:
@@ -1198,7 +1202,8 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     # Penrose monkey's dives.)
     worker = background.enabled and (flying or any(_built.get(o.name) is not None for o in by_level.values()))
     wait = state.motion.wait("parts") if worker and state.on_worker else 0.0
-    soon = ground + velocity * wait
+    gone = velocity * state.motion.travel(wait)
+    soon = ground + gone
     speed = float(np.linalg.norm(velocity))
     # The camera's right, up and back in map units (unit, as columns)
     axes = None
@@ -1232,7 +1237,8 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
 
     # What's due: (stake, wanted in s, level, its object, radius, lead, the point to build round or None)
     due = []
-    for level in instanced + sorted(early):
+    # The early ones soonest wanted first, should the level objects ("count") run out
+    for level in instanced + sorted(early, key=early.get):
         if level in sinking:
             # Only kept drawn as it was until the giant levels' window has it: not built again
             continue
@@ -1244,12 +1250,12 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
             level_obj[LEVEL_KEY] = level
             _built.pop(level_obj.name, None)
         if level in early:
-            # Built once, out to "build", round where the drone will be when it's wanted (the point below's velocity,
-            # in heights a second, falls with the height: e^(rate t)); built again only after it's wanted
+            # Built once, out to "build", round where the drone will be when it's wanted (schedule.Motion.travel());
+            # built again only after it's wanted
             built = _built.get(level_obj.name)
             if built is None or built.level != level or abs(world.n - built.n) > LOOPS_STALE:
                 t = early[level]
-                at = q + velocity * ((1.0 - math.exp(rate * t)) / -rate)
+                at = q + velocity * state.motion.travel(t)
                 due.append((share(level, build), t, level, level_obj, build, margin, at))
             continue
         # The coarsest level has none coarser going on past its edge: it reaches as far as the window, if it can
@@ -1320,7 +1326,7 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
         if at is not None:
             ahead = at - q
         else:
-            ahead = velocity * wait + 2.0 * lead(level, led) if wait > 0.0 or facing > 0.0 else np.zeros(3)
+            ahead = gone + 2.0 * lead(level, led) if wait > 0.0 or facing > 0.0 else np.zeros(3)
         # A build still waiting on the worker thread is handed in again round the new point once that's "margin" of the
         # level's cells from where it was asked for (submit(replace=True): in its place in line), not built round where
         # the drone was when it was asked, which in a fast glide was up to 2 s and hundreds of cells back
