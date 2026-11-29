@@ -91,6 +91,13 @@ DEFAULTS = {"style": "hankin54", "half_width": 0.007, "radius": 12.0, "min_bar_p
 SLACK, SLACK_TILES = 1.5, 2.0
 # A level object is built for a window this much wider than its level's, and again once the view reaches past it
 BUILD_SLACK = 1.4
+# Climbing, a coarse level (drawn out to the sight) is built out to the sight CLIMB_AHEAD s on, the drone's height
+# grown by e^(rate t) (schedule.Motion.descent), but no further than radius of its tiles, where it would be plain: a
+# build no bigger than a plain level's, and right for the rest of the climb once there. Built out to the sight as it
+# was, each was outgrown in tens of ms (a climb of 7.5 heights' e-folds a second grows it BUILD_SLACK in 45 ms): the
+# smooth Penrose monkey's climb back rebuilt some 80 floor levels a second, "not covering" in 96% of their staleness,
+# 70% of the workers' time, and its 3D frames waited half a second for a worker.
+CLIMB_AHEAD = 0.5
 # With builds on the worker thread, a level is drawn as it was built until its new build is written, some 50 to 300 ms
 # later: by then the drone has flown on by its speed times that. So a build is asked for once the point below, that
 # far ahead, would see past the level's edge, and is built that much wider (at least twice it) and centered ahead of
@@ -2466,16 +2473,20 @@ def settle(obj, camera_world, start=True):
     ahead = velocity * flown
     foot_soon = tuple((foot + ahead).tolist())
     camera_soon = tuple((np.asarray(camera, dtype=float) + ahead).tolist())
+    # Climbing, the sight CLIMB_AHEAD s on, which a coarse level is built out to (CLIMB_AHEAD)
+    sight_ahead = sight * math.exp(min(max(st.motion.descent, 0.0) * CLIMB_AHEAD, 30.0))
 
     @functools.lru_cache(None)
     def plan(d):
         """Level d's build: its middle (where the drone will be when it's drawn, and up to its slack further along the
-        flight), how far it reaches (its window and slack) and how far its middle is past where the drone will be"""
+        flight), how far it reaches (its window and slack, or climbing, the sight ahead: CLIMB_AHEAD) and how far its
+        middle is past where the drone will be"""
         window = drawn_window(d)
         margin = (BUILD_SLACK - 1.0) * window
         past = min(margin, speed * flown)
         lead = speed * flown + past
-        return (foot + velocity * (lead / speed) if lead else foot), window + margin, past
+        reach = max(window + margin, min(sight_ahead, radius * tile0 * shrink(d)))
+        return (foot + velocity * (lead / speed) if lead else foot), reach, past
 
     # What the worker threads have finished, and the giant levels, read here (giant_tint()), kept round where the drone
     # will be; the levels drawn are cut by their builds (tiles())
