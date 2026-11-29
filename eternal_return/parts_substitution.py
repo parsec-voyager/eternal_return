@@ -205,21 +205,29 @@ def core_lattice(top, faces):
 def core_near(world, faces, level, center, reach):
     """lattice_near() by the core (Rust: the same corners, edges and neighbors, without Python's lock, which a level's
     build held for some 25 ms on its worker thread), or None where it can't (core_lattice(), roots that aren't whole
-    numbers)"""
+    numbers). On a smooth chart too, with a core that has LEVEL_SMOOTH: its points and normals by its trees there,
+    what they lack asked for and given (core_given()'s places and normals worked out here were a third of the smooth
+    Penrose monkey's frames' builds, holding Python's lock)."""
     if getattr(SS._native, "level_lattice_near", None) is None or level.coef.dtype != np.int64:
         return None
-    handle = faces.core(world.topology)
-    lattice = core_lattice(world.topology, faces) if handle is not None else None
+    top = world.topology
+    handle, smooth = faces.core(top), None
+    if handle is None and getattr(SS._native, "LEVEL_SMOOTH", False) and hasattr(top.chart, "_core_ask"):
+        smooth = top.chart.core()
+        handle = faces.core(top, flat=False) if smooth is not None else None
+    lattice = core_lattice(top, faces) if handle is not None else None
     if lattice is None or not all(type(c) is int for root in level.roots.values() for c in root[0]):
         return None
     row = np.ascontiguousarray
-    arrays, width, placed = SS._native.level_lattice_near(
-        handle, lattice, level.d, level.scale, row(level.face, dtype=np.int64),
-        row(level.kind, dtype=np.int8), row(level.rot, dtype=np.int8), row(level.mirror, dtype=bool).view(np.uint8),
-        row(level.coef), row(level.rel, dtype=np.float64), level.core_roots(), world.n, world.rho, world.anchor_point(),
-        tuple(float(c) for c in center), float(reach))
+    arrays = (row(level.face, dtype=np.int64), row(level.kind, dtype=np.int8), row(level.rot, dtype=np.int8),
+              row(level.mirror, dtype=bool).view(np.uint8), row(level.coef), row(level.rel, dtype=np.float64))
+    ask = lambda **chart: SS._native.level_lattice_near(
+        handle, lattice, level.d, level.scale, *arrays, level.core_roots(), world.n, world.rho, world.anchor_point(),
+        tuple(float(c) for c in center), float(reach), **chart)
+    found = top.chart._core_ask(smooth, lambda: ask(chart=smooth)) if smooth is not None else ask()
+    lists, width, placed = found
     level.take_placed(world, placed)
-    return near_of(arrays, width, level)
+    return near_of(lists, width, level)
 
 
 # core_given(): odd 64-bit numbers a copy's face and ring coefficients are mixed by, into one number to tell copies

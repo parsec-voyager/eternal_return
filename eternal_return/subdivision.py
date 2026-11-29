@@ -1930,10 +1930,14 @@ class SubdivisionChart:
                 schemes = {scheme.sides: self._patch_floats[scheme] for scheme in set(self.schemes)}
                 patch_of = lambda sides: None if sides not in schemes else (_floats(schemes[sides][0]), float(schemes[sides][1]))
                 whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
+                # Where normals are taken by extraordinary corners (off_corners()), for the core's level calls that
+                # work out normals themselves (a core without them: LEVEL_SMOOTH)
+                more = (dict(off_corners=(_floats(self._corner_uv), _floats(self._middle_uv), _floats(self._corner_nudge)))
+                        if getattr(_native, "LEVEL_SMOOTH", False) else {})
                 try:
                     found = make(self.order, bool(self.border), whole(self.sides), np.ascontiguousarray(self.regular, dtype=bool).view(np.uint8),
                                  _floats(self.C), _floats(self._side_normal), _floats(self._side_point), whole(self._beyond),
-                                 _floats(self._beyond_map), whole(self._beyond_side), patch_of(4), patch_of(3))
+                                 _floats(self._beyond_map), whole(self._beyond_side), patch_of(4), patch_of(3), **more)
                 except (TypeError, ValueError):
                     found = None
             # The trees' shapes as the core numbers them (kept here, so they stay), and one giver at a time

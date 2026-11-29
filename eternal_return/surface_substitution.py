@@ -720,7 +720,16 @@ class Level:
         units, from the point below as that face sees it (exactly, once a face: Centers), which never overflows however
         big the level's tiles are in map units, then by their map places too where those are good enough"""
         rule = self.rule
-        core = faces.core(world.topology) if getattr(_native, "level_keep_near", None) is not None else None
+        top = world.topology
+        core, smooth = None, None
+        if getattr(_native, "level_keep_near", None) is not None:
+            core = faces.core(top)
+            if core is None and getattr(_native, "LEVEL_SMOOTH", False) and hasattr(top.chart, "_core_ask"):
+                # A smooth chart's points by its trees in the core, what they lack asked for and given (the smooth
+                # Penrose monkey's builds held Python's lock here and in the steps round it some 9 s of a flight's
+                # dive, on the worker threads, the frames waiting on them)
+                smooth = top.chart.core()
+                core = faces.core(top, flat=False) if smooth is not None else None
         if (core is not None and self.coef.dtype == np.int64 and (centers is not None or world.n < FLOAT_N)
                 and all(type(c) is int for root in self.roots.values() for c in root[0])):
             # By the core (Rust: the same tiles kept, the same roots placed, without Python's lock, which this
@@ -729,11 +738,13 @@ class Level:
             roots = self.core_roots()
             seen = ([(f, ideal[0], ideal[1], centers.extra[f]) for f, ideal in centers.ideal.items()]
                     if centers is not None and world.n >= FLOAT_N else [])
-            rows, covered, placed, none = _native.level_keep_near(
-                core, self.d, self.scale, row(self.face, dtype=np.int64), row(self.kind, dtype=np.int8),
-                row(self.rot, dtype=np.int8), row(self.mirror, dtype=bool).view(np.uint8), row(self.coef),
-                row(self.rel, dtype=np.float64), roots, world.n, world.rho, world.anchor_point(), seen, float(window),
-                tuple(float(c) for c in center))
+            arrays = (row(self.face, dtype=np.int64), row(self.kind, dtype=np.int8), row(self.rot, dtype=np.int8),
+                      row(self.mirror, dtype=bool).view(np.uint8), row(self.coef), row(self.rel, dtype=np.float64))
+            ask = lambda **chart: _native.level_keep_near(
+                core, self.d, self.scale, *arrays, roots, world.n, world.rho, world.anchor_point(), seen,
+                float(window), tuple(float(c) for c in center), **chart)
+            rows, covered, placed, none = (top.chart._core_ask(smooth, lambda: ask(chart=smooth)) if smooth is not None
+                                           else ask())
             self.take_placed(world, placed)
             rows = np.frombuffer(rows, dtype=np.int64)
             if none:
