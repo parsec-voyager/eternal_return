@@ -1130,9 +1130,18 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     instanced = rising + sinking + [k for k in wanted if k >= boundary and drawn(lattice, k, first)]
     # Diving, the next finer levels with parts, built before they're wanted (EARLY_TIME): each with how long until it
     # is, from the dive's rate, d(ln h)/dt. A level is wanted (wanted_levels()) once the one level_step coarser has
-    # cells of h / fade[1] (or "fine").
+    # cells of h / fade[1] (or "fine"). Climbing, the next giant levels to rise, the same way: each with how long until
+    # its cells are under exact_from drone heights, so that it's handed over then (with no instances built, a rising
+    # level stayed giant up to RISING_LATE past that, its window outgrown by the view).
     early = {}
     rate = state.motion.descent
+    if wanted and background.enabled and state.on_worker and rate > 0.0:
+        rises = [k for k in range(boundary - 1, first - 1, -1) if k not in rising and drawn(lattice, k, first)]
+        rises = rises[:EARLY_MOST]
+        for k, cell in lattice.cell_sizes(world, rises, below).items():
+            until = math.log(cell / (exact_from * h)) / rate if cell > 0.0 else 0.0
+            if until <= EARLY_TIME:
+                early[k] = max(0.0, until)
     if wanted and background.enabled and state.on_worker and rate < 0.0:
         fades = settings.get("fade", DEFAULTS["fade"])
         ratio = float(fades[1] if fades else setting(settings, "fine"))

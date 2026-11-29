@@ -66,6 +66,11 @@ def frame(t, number, m, scene):
             for o in obj.children:
                 if o.get(parts.OWNER_KEY) == obj.name and o.get(parts.LEVEL_KEY) is not None:
                     found[("frames", int(o[parts.LEVEL_KEY]))] = id(parts._built.get(o.name))
+            # The frames' giant levels with faces in their windows, by the build that holds each
+            state = parts._maps.get(obj.name)
+            for d, built in (state.exact.items() if state is not None and isinstance(state.exact, dict) else ()):
+                if built.levels[d][1] is not None:
+                    found[("giant", d)] = built.number
         return found
 
     def covering_only(world, text, record, foot, window, camera, outline_within, height, reach_wanted=None):
