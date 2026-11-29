@@ -958,6 +958,13 @@ class SubstitutionLattice(surface.MeshLattice):
         same tiles (SS.origin_of()) and the window holds. The kept levels near the boundary are as wide as the 3D
         parts' instanced builds of them want, some 30,000 tiles, and every giant level's pieces went through all of
         them at every window build: 400 ms a second of a climb's ticks."""
+        found, kept = SubstitutionLattice.giant_kept(world, faces, st, d, foot, window)
+        return found if found is not None else SubstitutionLattice.trimmed(world, faces, st, d, kept, below, foot, window)
+
+    @staticmethod
+    def giant_kept(world, faces, st, d, foot, window):
+        """giant_tiles()'s part that reads and changes the map's kept levels, done in the tick: (its kept tiles for
+        the window if they're still good, else None; the kept level, this world's, to cut them from: trimmed())"""
         text = world.text()
         kept = st.levels[d]
         if kept.world_text != text:
@@ -968,13 +975,22 @@ class SubstitutionLattice(surface.MeshLattice):
             if tiles.world_text != text:
                 tiles = SS.rebased(world, faces, tiles)
                 st.giant_tiles[d] = (found[0], tiles)
-            return tiles
+            return tiles, kept
+        return None, kept
+
+    @staticmethod
+    def trimmed(world, faces, st, d, kept, below, foot, window):
+        """giant_tiles()'s cut: the kept level's tiles cut down to the window round the foot if it's much wider (a
+        copy: a kept level is never changed, only replaced), kept for the next window build. On the worker thread, in
+        a giant window's job (add_levels_job()): in the tick, a climb's window builds cut some 2 s of a flight's ticks,
+        15 to 40 ms at every build."""
         tiles = kept.copy()
         keep = window * SS.SLACK
         if len(tiles.face) > SS.TRIM_MIN and tiles.window > schedule.OVERBUILT * keep:
             centers = SS.Centers(world, faces, below, foot, keep) if world.n >= SS.FLOAT_N else None
             tiles.keep_near(world, faces, centers, keep, foot)
-        st.giant_tiles[d] = (SS.origin_of(kept), tiles)
+        with st.lock:
+            st.giant_tiles[d] = (SS.origin_of(kept), tiles)
         return tiles
 
     def tiles_window(self, world, level, radius):
@@ -1020,10 +1036,23 @@ class SubstitutionLattice(surface.MeshLattice):
         # (Levels it keeps that aren't asked for, as wide as the view)
         view = min(windows.values())
         SS.kept_levels(world, faces, below, st, max(levels), foot, lambda d: windows.get(d, view))
-        level_tiles = [(d, SS.for_build(self.giant_tiles(world, faces, st, d, below, foot, windows[d])),
-                        self.cell_sizes(world, [d])[d]) for d in reversed(levels)]
-        return levels_pieces, (own, faces, level_tiles, foot, camera, camera_point, windows, settings, shape, phases,
-                               h)
+        # Each level's kept tiles, or the kept level to cut them from on the worker thread (trimmed())
+        levels_kept = [(d, *self.giant_kept(world, faces, st, d, foot, windows[d]), self.cell_sizes(world, [d])[d])
+                       for d in reversed(levels)]
+        return giant_levels_pieces, (own, faces, st, levels_kept, below, foot, camera, camera_point, windows, settings,
+                                     shape, phases, h)
+
+
+def giant_levels_pieces(world, faces, st, levels_kept, below, foot, camera, camera_point, windows, settings, shape,
+                        phases, h):
+    """SubstitutionLattice.add_levels_job()'s job on the worker thread: each level's tiles cut from its kept level
+    where the tick hadn't them (levels_kept: (level, its tiles or None, its kept level, its cells' size)), then their
+    pieces in a build process (levels_pieces())"""
+    level_tiles = [(d, SS.for_build(found if found is not None else
+                                    SubstitutionLattice.trimmed(world, faces, st, d, kept, below, foot, windows[d])),
+                    size) for d, found, kept, size in levels_kept]
+    return background.call(levels_pieces, world, faces, level_tiles, foot, camera, camera_point, windows, settings,
+                           shape, phases, h)
 
 
 def levels_pieces(world, faces, level_tiles, foot, camera, camera_point, windows, settings, shape, phases, h):
