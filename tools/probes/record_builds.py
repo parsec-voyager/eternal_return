@@ -81,7 +81,7 @@ def setup(m):
         kind, payload = self.connection.recv()
         seconds = time.perf_counter() - start
         if kind == "error":
-            raise RuntimeError(f"in a build process:\n{payload}")
+            raise background.BuildFailed(f"in a build process:\n{payload}")
         with open(os.path.join(OUT, f"{name}_{number:04d}.pickle"), "wb") as f:
             pickle.dump({"function": name, "call": data, "keys": sorted(keys), "answer": payload,
                          "seconds": seconds}, f, pickle.HIGHEST_PROTOCOL)

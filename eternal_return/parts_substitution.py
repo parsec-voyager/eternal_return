@@ -69,12 +69,6 @@ E2 = {penrose.THIN: 4, penrose.THICK: 2}
 # A level's faces are re-rooted (Level.reroot()) before a build at a tile among theirs once any is this far from its
 # root, in ring coefficients
 REROOT = 64
-# A giant level with no piece within the window round the camera (add_levels()) has none within this share of the
-# nearer of the window and its nearest piece round that camera, for as long as that holds (its tiles are only kept
-# out to the window; an edge piece's frame isn't a rotation, so its distances are only near the true ones). Every
-# rebuild of the giant window looked at every giant level again, nearly all with nothing near: in a fast dive a
-# rebuild each loop, ~10 ms a level, 0.24 s a tick 48 loops down (5 to 9 frames a second)
-NO_PIECES_SHARE = 0.5
 # Substitution levels with frames are at least this many times finer than the next coarser with them
 FRAME_SPACING = 2.5
 # The level 0 a parts map shows whole while its corners are this few (and the map shallow: surface_substitution.FLOAT_N)
@@ -807,42 +801,51 @@ class SubstitutionPieces(parts.LaidOut):
         return np.array([q_float(q_mul(q_sub((c, Fraction(0)), p), grow)) for c, p in zip(cam, self._point)]), 0.0
 
 
-def exact_piece(world, pieces, row, camera_point, window, shape, settings, phases, h, local=None):
-    """A giant level's piece (row of pieces) worked out exactly for the window (surface.exact_piece_at()): its frame
-    and size from its corners' exact differences, rounded once, its normals, stretch and scales as laid out, and the
-    camera's exact offset from its first corner, sqrt 5 taken to as many bits as the depth needs. With local (the
-    camera in the pieces' units from their middle corner, pieces.camera()), it's all from the corners as laid out, in
-    float64."""
-    kind = int(pieces.kinds[row])
-    rows = pieces.piece_rows(row)
-    normals = [tuple(float(x) for x in pieces.normals[r]) for r in rows]
-    stretch = None
-    scales = None
-    if kind == 0:
-        stretch = parts.foot_stretch(shape, float(pieces.near.slopes[rows[0]]))
-    else:
-        scales = tuple(float(s) for s in pieces.edge_scales[row - pieces.vertex_count])
+def giant_faces(world, pieces, rows, floats, local, camera_point, window, shape, settings, phases, h):
+    """A giant level's pieces (rows of pieces) worked out for the window (surface.giant_faces()), as
+    parts.ExactFaces. Those float64 is enough for (floats, a mask of rows) all from the corners as laid out (to ~1e-14
+    of a tile, as parts.window_rows()'s tolerance has it), the camera local in the pieces' units from their middle
+    corner (pieces.camera()). The rest exactly: each one's frame and size from its corners' exact differences,
+    rounded once, its normals, stretch and scales as laid out, and the camera's exact offset from its first corner
+    (camera_point: the camera in the mesh's units), sqrt 5 taken to as many bits as the depth needs."""
     rule = pieces.level.rule
     phase = parts.level_phase(pieces.d, phases, lattice_for(rule).level_step)
-    if local is not None:
-        # The corners as laid out, from the middle corner (to ~1e-14 of a tile, as add_levels()'s tolerance has it)
-        points = pieces.points[rows]
-        offsets = [tuple(float(x) for x in point - points[0]) for point in points]
-        relative = [float(c) for c in np.asarray(local, dtype=float) - points[0]]
-        return surface.exact_piece_at(world, pieces.d, kind, offsets, normals, stretch, scales, relative, None,
-                                      window, shape, settings, phase, scale=pieces.scale())
-    exact = [pieces.point(r) for r in rows]
-    P = exact[0]
-    grow = rule.q_grow(pieces.d)
-    offsets = [tuple(q_float(q_mul(q_sub(p, q), grow)) for p, q in zip(point, P)) for point in exact]
-    # Enough bits of sqrt 5: a point's a + b sqrt 5 has a and b about LAMBDA^2d (its ring point's coefficients, times
-    # LAMBDA^-d's), cancelling to the mesh's size, and the drone is 2^-n h of the mesh's units (h map units, rho about 1)
-    grown = int(2 * pieces.d * rule.log_loop / math.log(2.0))
-    bits = grown + world.n + max(0, int(-math.log2(max(h, 1e-300)))) + 128
-    relative = [q_fraction(q_sub((c, Fraction(0)), p), bits) for c, p in zip(camera_point, P)]
-    unit = q_fraction(rule.q_grow(-pieces.d), bits)
-    return surface.exact_piece_at(world, pieces.d, kind, offsets, normals, stretch, scales, relative, unit, window,
-                                  shape, settings, phase)
+    found = []
+    for exact in (False, True):
+        some = np.asarray(rows, dtype=np.int64)[np.asarray(floats, dtype=bool) != exact]
+        if not len(some):
+            continue
+        counts, on = pieces.stands(some)
+        first = on[np.cumsum(counts) - counts]
+        vertex = pieces.kinds[some] == 0
+        stretch = np.where(vertex, parts.foot_stretch(shape, pieces.near.slopes[first]), math.nan)
+        scales = np.zeros((len(some), 2))
+        scales[~vertex] = pieces.edge_scales[some[~vertex] - pieces.vertex_count]
+        given = (pieces.kinds[some], counts)
+        if not exact:
+            points = pieces.points[on] - np.repeat(pieces.points[first], counts, axis=0)
+            found += surface.giant_faces(world, pieces.d, *given, points, pieces.normals[on], stretch, scales,
+                                         np.asarray(local, dtype=float) - pieces.points[first], window, shape,
+                                         settings, phase, scale=pieces.scale())
+            continue
+        grow = rule.q_grow(pieces.d)
+        # Enough bits of sqrt 5: a point's a + b sqrt 5 has a and b about LAMBDA^2d (its ring point's coefficients,
+        # times LAMBDA^-d's), cancelling to the mesh's size, and the drone is 2^-n h of the mesh's units (h map units,
+        # rho about 1)
+        grown = int(2 * pieces.d * rule.log_loop / math.log(2.0))
+        bits = grown + world.n + max(0, int(-math.log2(max(h, 1e-300)))) + 128
+        points, relative, start = [], [], 0
+        for count in counts.tolist():
+            background.give_way()
+            corners = [pieces.point(int(r)) for r in on[start:start + count]]
+            start += count
+            P = corners[0]
+            points += [tuple(q_float(q_mul(q_sub(p, q), grow)) for p, q in zip(corner, P)) for corner in corners]
+            relative.append(tuple(q_fraction(q_sub((c, Fraction(0)), p), bits) for c, p in zip(camera_point, P)))
+        found += surface.giant_faces(world, pieces.d, *given, np.array(points), pieces.normals[on], stretch, scales,
+                                     relative, window, shape, settings, phase,
+                                     unit=q_fraction(rule.q_grow(-pieces.d), bits))
+    return found
 
 
 def built_pieces(world, faces, tiles, center, radius, settings, shape):
@@ -977,18 +980,19 @@ class SubstitutionLattice(surface.MeshLattice):
         edge = self.edge(world) if below is None else float(world.topology.chart.edge_sizes()[below.face])
         return {d: world.rho * edge * self.rule.shrink_float(d, world.n) for d in levels}
 
-    def add_levels(self, world, camera, q, h, window, levels, settings, shape, phases, placer):
-        """The giant levels' pieces within window of the camera (map units), as parts.ExactPieces, finest first: each
+    def add_levels(self, world, camera, q, h, windows, levels, settings, shape, phases, placer):
+        """The giant levels' pieces each within its window of the camera (windows: level -> map units), as
+        parts.ExactFaces, finest first: each
         level's pieces round the corner nearest the point below, in float64 against the camera, and those in reach
-        worked out for the window (exact_piece()): in float64 where its rounding is well under the drone's height,
+        worked out for the window (giant_faces()): in float64 where its rounding is well under the drone's height,
         exactly past that (add_levels_job(), worked out here)"""
-        function, args = self.add_levels_job(world, camera, q, h, window, levels, settings, shape, phases, placer)
+        function, args = self.add_levels_job(world, camera, q, h, windows, levels, settings, shape, phases, placer)
         found, then = function(*args)
         if then is not None:
             then()
         return found
 
-    def add_levels_job(self, world, camera, q, h, window, levels, settings, shape, phases, placer):
+    def add_levels_job(self, world, camera, q, h, windows, levels, settings, shape, phases, placer):
         """add_levels() as (function, args), for the worker thread (parts.settle_exact()): what reads and keeps the
         map's levels (its state's kept levels and giant tiles, the levels known to have nothing round the camera) done
         here, the pieces there (in a build process: levels_pieces()), on a world of its own. Built here instead, a
@@ -998,45 +1002,30 @@ class SubstitutionLattice(surface.MeshLattice):
         faces, st = world.substitution
         text = world.text()
         own = surface.World.from_text(text, world.rho, world.topology, world.k)
-        # Levels known to have nothing round the camera aren't looked at again (NO_PIECES_SHARE)
         camera = np.array(camera, dtype=float)
-        levels = [d for d in levels if not (d in st.no_pieces and st.no_pieces[d][0] is shape
-                                            and SS.covers(world, text, st.no_pieces[d][1], camera, window))]
+        windows = dict(windows)
         if not levels:
-            return noted_pieces, (own, st, faces, [], None, camera, None, window, settings, shape, phases, h)
+            return levels_pieces, (own, faces, [], None, camera, None, windows, settings, shape, phases, h)
         below = surface.Below(world, np.asarray(q, dtype=float))
         foot = world.rho * below.foot
         camera_point = camera_exact(world, camera)
-        SS.kept_levels(world, faces, below, st, max(levels), foot, lambda d: window)
-        level_tiles = [(d, SS.for_build(self.giant_tiles(world, faces, st, d, below, foot, window)),
+        # (Levels it keeps that aren't asked for, as wide as the view)
+        view = min(windows.values())
+        SS.kept_levels(world, faces, below, st, max(levels), foot, lambda d: windows.get(d, view))
+        level_tiles = [(d, SS.for_build(self.giant_tiles(world, faces, st, d, below, foot, windows[d])),
                         self.cell_sizes(world, [d])[d]) for d in reversed(levels)]
-        return noted_pieces, (own, st, faces, level_tiles, foot, camera, camera_point, window, settings, shape,
-                              phases, h)
+        return levels_pieces, (own, faces, level_tiles, foot, camera, camera_point, windows, settings, shape, phases,
+                               h)
 
 
-def noted_pieces(world, st, *args):
-    """SubstitutionLattice.add_levels_job()'s build (its world first, as parts.exact_job() wants it):
-    levels_pieces(world, *args) (in a build process if there's one), and then, on the main thread, the levels with
-    nothing round the camera noted in the map's state, st"""
-    found, nothing = background.call(levels_pieces, world, *args)
-
-    def then():
-        for d, noted in nothing.items():
-            if noted is None:
-                st.no_pieces.pop(d, None)
-            else:
-                st.no_pieces[d] = noted
-    return found, then
-
-
-def levels_pieces(world, faces, level_tiles, foot, camera, camera_point, window, settings, shape, phases, h):
-    """SubstitutionLattice.add_levels_job()'s pieces, level by level ((level, its tiles, its cells' size)): (the
-    pieces, each level's (shape, Drawn) with nothing round the camera or None)"""
-    found, nothing = [], {}
-    text = world.text()
+def levels_pieces(world, faces, level_tiles, foot, camera, camera_point, windows, settings, shape, phases, h):
+    """SubstitutionLattice.add_levels_job()'s pieces, level by level ((level, its tiles, its cells' size)), each
+    within its window (windows: level -> map units): (the pieces, nothing for the main thread to do then)"""
+    found = []
     reach_cells = max(shape.plan[0], shape.plan[1], shape.past, float(shape.reach.max()))
     for d, tiles, cell in level_tiles:
         background.give_way()
+        window = windows[d]
         radius = math.ceil(1.5 + 1.25 * window / cell + reach_cells)
         try:
             pieces = SubstitutionPieces(world, faces, tiles, foot, radius, settings, shape)
@@ -1044,21 +1033,12 @@ def levels_pieces(world, faces, level_tiles, foot, camera, camera_point, window,
             continue
         local, rounding = pieces.camera(camera)
         scale = pieces.scale()
-        rows, distances, tolerance = parts.window_rows(shape, pieces, local, rounding, scale, window)
-        if not len(rows):
-            least = float(np.abs(distances).min()) * scale if len(distances) else math.inf
-            nothing[d] = (shape, SS.Drawn(text, world.n, camera.copy(), NO_PIECES_SHARE * min(least, window), 1.0))
-        else:
-            nothing[d] = None
-        for row in rows:
-            background.give_way()
-            # float64 is enough while its rounding is well under the drone's height (parts.add_levels())
-            floats = tolerance[row] * scale < parts.EXACT_SHARE * h
-            piece = exact_piece(world, pieces, int(row), camera_point, window, shape, settings, phases, h,
-                                local if floats else None)
-            if piece is not None:
-                found.append(piece)
-    return found, nothing
+        rows, _distances, tolerance = parts.window_rows(shape, pieces, local, rounding, scale, window)
+        background.give_way()
+        # float64 is enough while its rounding is well under the drone's height (parts.add_levels())
+        floats = tolerance[rows] * scale < parts.EXACT_SHARE * h
+        found += giant_faces(world, pieces, rows, floats, local, camera_point, window, shape, settings, phases, h)
+    return found, None
 
 
 # (background.call(): in a build process of its own)

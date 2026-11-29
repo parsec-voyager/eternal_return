@@ -2200,44 +2200,79 @@ def cell_sizes(world, levels, below=None):
     return {level: unit * power(world.k, world.n - level) for level in levels}
 
 
-def vertex_size(top, key, M):
+def vertex_size(top, key, M, known=None):
     """A vertex piece's size on a key of a level of M cells across: the mean distance to its neighbors, in the level's
-    own units (the mesh's times M), from their exact differences (as LaidOut sizes them, from places)"""
-    P = top.key_point(key, M)
-    gaps = [np.linalg.norm(d_float(d_sub(top.key_point(nb, M), P), M)) for nb, *_ in top.neighbors(key, M)]
+    own units (the mesh's times M), from their exact differences (as LaidOut sizes them, from places); its keys'
+    points from known (a Known) if given"""
+    point = (lambda k: top.key_point(k, M)) if known is None else known.point
+    P = point(key)
+    gaps = [np.linalg.norm(d_float(d_sub(point(nb), P), M)) for nb, *_ in top.neighbors(key, M)]
     return float(np.mean(gaps))
 
 
-def exact_piece(world, level, kind, keys, camera_point, window, shape, settings, phases):
-    """A giant level's piece, the one of a kind on lattice keys (a vertex piece's vertex then its neighbors, an edge
-    piece's two vertices, the smaller key first) worked out for the window: its frame and size from the keys' places
-    in the level's own units (their exact differences, rounded once, so the same whatever the anchor), its place and
-    the camera's exactly, its faces cut to the window in Fractions (a cube 2 window / size of its own units across,
-    around the camera), each corner then from the camera in map units (parts.exact_piece()'s, for flat faces). None if
-    no face reaches the window."""
+class Known:
+    """A level's lattice keys' exact points and normals, each worked out once as asked (piece_stand()): a giant
+    level's pieces share their keys (a vertex piece's neighbors are other pieces' vertices, an edge piece's ends
+    theirs), and asked for again by each, a text map's window build placed every key ten times over, three quarters of
+    the build's time"""
+
+    def __init__(self, top, M):
+        self.top, self.M = top, M
+        self.points, self.normals, self.sizes = {}, {}, {}
+
+    def point(self, key):
+        found = self.points.get(key)
+        if found is None:
+            found = self.points[key] = self.top.key_point(key, self.M)
+        return found
+
+    def normal(self, key):
+        found = self.normals.get(key)
+        if found is None:
+            found = self.normals[key] = tuple(self.top.key_normal(key, self.M).tolist())
+        return found
+
+    def size(self, key):
+        found = self.sizes.get(key)
+        if found is None:
+            found = self.sizes[key] = vertex_size(self.top, key, self.M, self)
+        return found
+
+
+def piece_stand(world, level, kind, keys, camera_point, shape, known=None):
+    """What a giant level's piece, the one of a kind on lattice keys (a vertex piece's vertex then its neighbors, an
+    edge piece's two vertices, the smaller key first), is worked out of (giant_faces()): the keys' places from the
+    first in the level's own units (their exact differences, rounded once, so the same whatever the anchor), their
+    normals, a vertex piece's stretch and an edge piece's scales, and the camera's exact offset from the first key's
+    place (three Fractions, the mesh's units); the keys' points and normals from known (a Known of the level) if
+    given"""
     top = world.topology
     M = world.across(level)
-    points = [top.key_point(k, M) for k in keys]
+    if known is None:
+        known = Known(top, M)
+    points = [known.point(k) for k in keys]
     P = points[0]
     # The frame from the keys' places in the level's own units from P, and their normals (parts.piece_axes(): as the
     # instanced pieces are laid out)
     offsets = [tuple(d_float(d_sub(p, P), M).tolist()) for p in points]
-    normals = [tuple(top.key_normal(k, M).tolist()) for k in keys]
+    normals = [known.normal(k) for k in keys]
     stretch = parts.foot_stretch(shape, top.key_slope(keys[0], M)) if kind == 0 else None
     # An edge piece's ends at their vertex pieces' scales: each one's size (the mean distance to its neighbors) over
     # the edge's length
     scales = None
     if kind == 1:
         length = float(np.linalg.norm(offsets[1]))
-        scales = tuple(vertex_size(top, k, M) / length for k in keys)
-    return exact_piece_at(world, level, kind, offsets, normals, stretch, scales, d_fractions(d_sub(camera_point, P)),
-                          Fraction(1, M), window, shape, settings, parts.level_phase(level, phases))
+        scales = tuple(known.size(k) / length for k in keys)
+    return offsets, normals, stretch, scales, d_fractions(d_sub(camera_point, P))
 
 
 def exact_piece_at(world, level, kind, offsets, normals, stretch, scales, relative, unit, window, shape, settings,
                    phase, scale=None):
-    """exact_piece()'s piece from what it's worked out of, for any lattice on the mesh's faces (a Penrose map's too,
-    parts_substitution.py): the offsets of the points it stands on from the first, P, in the level's own units (floats), their
+    """A giant level's piece from what it's worked out of, as parts.ExactFaces, for any lattice on the mesh's faces
+    (the cells', piece_stand(), and a Penrose map's, parts_substitution.py), its faces cut to the window (a cube
+    2 window / size of its own units across, around the camera), each corner then from the camera in map units; None
+    if no face reaches the window. The core works a level's out all at once (giant_faces()); this is the Python's
+    way. From the offsets of the points it stands on from the first, P, in the level's own units (floats), their
     normals, a vertex piece's stretch and an edge piece's scales (parts.piece_axes()), the camera's exact offset from P
     (relative: three Fractions, the mesh's units) and the level's unit in the mesh's (unit, a Fraction: 1 / M, or a
     Penrose level's phi^-d to as many bits as the depth needs), in the colors of phase (parts.level_phase()). With
@@ -2266,12 +2301,39 @@ def exact_piece_at(world, level, kind, offsets, normals, stretch, scales, relati
     corners = parts.window_faces(shape, kind, u, half, size_map, number)
     if not corners:
         return None
-    u_float = np.array([float(c) for c in u])
-    distance = min(prism.distance_one(u_float.tolist()) for prism in shape.prisms[kind])
-    faces = [face @ frame.T for face, _ in corners]
-    colors = parts.face_colors(settings, corners, phase)
-    return parts.ExactPiece(level, kind, frame, float(size_map), tuple(u_float), None, faces, colors,
-                            float(distance) * float(size_map))
+    return parts.ExactFaces.of(level, [face @ frame.T for face, _ in corners],
+                               parts.face_colors(settings, corners, phase))
+
+
+def giant_faces(world, level, kinds, counts, points, normals, stretch, scales, relative, window, shape, settings,
+                phase, unit=None, scale=None):
+    """A giant level's pieces worked out for the window, as parts.ExactFaces: all in one by the core
+    (parts.core_faces()), or without it one a piece (exact_piece_at()). Each piece's kind, how many lattice points it
+    stands on, those points' offsets from its first and their normals in a row ((n, 3) arrays), a vertex piece's
+    stretch and an edge piece's scales ((m, 2)), and the camera's offset from its first point (relative: a row a
+    piece), with unit or scale, as exact_piece_at() takes them."""
+    if not len(kinds):
+        return []
+    if shape.native() is not None:
+        if unit is None:
+            camera = dict(relative=np.ascontiguousarray(relative, dtype=np.float64), scale=float(scale))
+        else:
+            camera = dict(exact=relative, unit=unit, rho=float(world.rho), n=int(world.N))
+        faces = parts.core_faces(shape, settings, level, phase, kinds, counts, points, normals, stretch, scales,
+                                 window, **camera)
+        return [] if faces is None else [faces]
+    found, start = [], 0
+    for row, (kind, count) in enumerate(zip(kinds, counts)):
+        on = slice(start, start + int(count))
+        start += int(count)
+        piece = exact_piece_at(world, level, int(kind), [tuple(p) for p in np.asarray(points[on]).tolist()],
+                               [tuple(n) for n in np.asarray(normals[on]).tolist()],
+                               float(stretch[row]) if kind == 0 else None,
+                               tuple(float(s) for s in scales[row]) if kind == 1 else None, relative[row], unit,
+                               window, shape, settings, phase, scale=scale)
+        if piece is not None:
+            found.append(piece)
+    return found
 
 
 # A giant level is ruled in or out from where the drone is in its cells while the window's reach is under this share of
@@ -2306,14 +2368,15 @@ def cell_at(k, u, v, M):
     return corners, sides
 
 
-def add_levels(world, camera, q, h, window, levels, settings, shape, phases, placer=None):
-    """The giant levels' pieces within window of the camera (map units), as parts.ExactPieces, like parts.add_levels():
+def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, placer=None):
+    """The giant levels' pieces each within its window of the camera (windows: level -> map units), as
+    parts.ExactFaces, like parts.add_levels():
     - where the point below the drone is in the level's cells of its face, against how far each kind of piece reaches,
       the face's Jacobian bounding how far a cell is: far from every piece, or deep inside a vertex piece, the level
       has nothing in the window; else the pieces on the cell's corners and sides that might reach it
     - once the window is a fair share of a cell, the level's pieces around the vertex nearest the drone, placed in
       float64 (MeshPieces), the camera against each one's solid
-    - and those worked out again exactly (exact_piece()) and cut to the window"""
+    - and those worked out again exactly, a level's together (giant_faces()), and cut to the window"""
     found = []
     if not levels:
         return found
@@ -2325,16 +2388,10 @@ def add_levels(world, camera, q, h, window, levels, settings, shape, phases, pla
     reach_v, reach_e = shape.plan[0], shape.plan[1]
     core = shape.core[0]
     sigma_lo, sigma_hi = float(top.sigma_lo[f]), float(top.sigma_hi[f])
-    done = set()
+    done = {}
 
     def add(kind, keys, level):
-        if (level, kind, keys) in done:
-            return
-        done.add((level, kind, keys))
-        background.give_way()
-        piece = exact_piece(world, level, kind, keys, camera_point, window, shape, settings, phases)
-        if piece is not None:
-            found.append(piece)
+        done.setdefault(level, {}).setdefault((kind, keys))
 
     def vertex_keys(key, M):
         return (key,) + tuple(nb for nb, *_rest in top.neighbors(key, M))
@@ -2343,6 +2400,7 @@ def add_levels(world, camera, q, h, window, levels, settings, shape, phases, pla
     spread = sigma_hi / sigma_lo if sigma_lo > 0.0 else math.inf
     for level in reversed(levels):
         M = world.across(level)
+        window = windows[level]
         # The window and the drone's height in the level's cells (the least a cell is across here, so at most): all
         # in cells, since a coarse level's cells deep down are past a float's range (3^1000 units), and in map units
         # the test was inf against inf
@@ -2384,6 +2442,19 @@ def add_levels(world, camera, q, h, window, levels, settings, shape, phases, pla
             if kind == 1:
                 keys = tuple(sorted(keys))
             add(kind, keys, level)
+    # Each level's pieces worked out together, in the order they were found
+    for level, pieces in done.items():
+        background.give_way()
+        known = Known(world.topology, world.across(level))
+        stands = [piece_stand(world, level, kind, keys, camera_point, shape, known) for kind, keys in pieces]
+        kinds = [kind for kind, _keys in pieces]
+        found += giant_faces(world, level, kinds, [len(stand[0]) for stand in stands],
+                             np.array([p for stand in stands for p in stand[0]]),
+                             np.array([n for stand in stands for n in stand[1]]),
+                             [math.nan if stand[2] is None else stand[2] for stand in stands],
+                             [(0.0, 0.0) if stand[3] is None else stand[3] for stand in stands],
+                             [stand[4] for stand in stands], windows[level], shape, settings,
+                             parts.level_phase(level, phases), unit=Fraction(1, world.across(level)))
     return found
 
 
@@ -2452,19 +2523,19 @@ class MeshLattice:
     def transform(self, world, text, built):
         return transform(world, text, built)
 
-    def add_levels(self, world, camera, q, h, window, levels, settings, shape, phases, placer):
-        return add_levels(world, camera, q, h, window, levels, settings, shape, phases, placer)
+    def add_levels(self, world, camera, q, h, windows, levels, settings, shape, phases, placer):
+        return add_levels(world, camera, q, h, windows, levels, settings, shape, phases, placer)
 
-    def add_levels_job(self, world, camera, q, h, window, levels, settings, shape, phases, placer):
+    def add_levels_job(self, world, camera, q, h, windows, levels, settings, shape, phases, placer):
         """add_levels() for the worker thread (parts.settle_exact()), on a world of its own: (function, args)"""
         own = World.from_text(world.text(), world.rho, world.topology, world.k)
-        return levels_pieces, (own, np.array(camera, dtype=float), np.array(q, dtype=float), h, window, list(levels),
-                               settings, shape, phases)
+        return levels_pieces, (own, np.array(camera, dtype=float), np.array(q, dtype=float), h, dict(windows),
+                               list(levels), settings, shape, phases)
 
 
-def levels_pieces(world, camera, q, h, window, levels, settings, shape, phases):
+def levels_pieces(world, camera, q, h, windows, levels, settings, shape, phases):
     """MeshLattice.add_levels_job()'s pieces: (add_levels(), nothing for the main thread to do then)"""
-    return add_levels(world, camera, q, h, window, levels, settings, shape, phases), None
+    return add_levels(world, camera, q, h, windows, levels, settings, shape, phases), None
 
 
 def built_mesh_pieces(world, level, center, radius, settings, shape):

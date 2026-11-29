@@ -114,6 +114,7 @@ corners and edges, on every level (LAMBDA = 8.5 apart).
 Not yet: maps with 3D tiles (the lift: parts stand on the sphere, not the tiles' ground).
 """
 
+import itertools
 import json
 import math
 import time
@@ -514,6 +515,25 @@ class Shape:
             self.core.append(core)
         self.reach = np.array(self.reach)
 
+    def native(self):
+        """The core's handle on these solids (Rust: pieces.rs's Shape, for core_faces()), made once; None with a
+        core that hasn't it"""
+        found = self.__dict__.get("_native", False)
+        if found is False:
+            found = None
+            make = getattr(tiling._native, "PiecesShape", None)
+            if make is not None:
+                row = lambda values: np.ascontiguousarray(values, dtype=np.float64)
+                found = make([(kind, index, row(face)) for kind in (0, 1) for face, index in self.faces[kind]],
+                             [(kind, prism.a, prism.b, row(prism.polygon), prism.low, prism.high)
+                              for kind in (0, 1) for prism in self.prisms[kind]], self.meet, self.heights[0])
+            self._native = found
+        return found
+
+    def __getstate__(self):
+        # (The core's handle stays here: a build process makes its own)
+        return {name: value for name, value in self.__dict__.items() if name != "_native"}
+
 
 _shapes = {}         # pieces' stamp -> Shape
 _stamps = {}         # map's name -> (when its pieces' settings were last read, their phases, their stamp)
@@ -644,13 +664,18 @@ def pool(obj):
 
 
 def exact_object(obj):
-    """The map's giant levels' object, made the first time: a plain mesh, a child of the map's object (map_child()),
-    unselectable"""
+    """The map's first giant levels' object, made the first time: a plain mesh, a child of the map's object
+    (map_child()), unselectable (settle_exact() makes more as levels want them, free_exact_object())"""
     found = next((o for o in obj.children if o.get(EXACT_KEY) == obj.name), None)
     if found is not None:
         no_shadow(found)
         return found
-    exact_obj = map_child(obj, f"{obj.name}.parts.exact", EXACT_KEY)
+    return new_exact_object(obj, f"{obj.name}.parts.exact")
+
+
+def new_exact_object(obj, name):
+    """A giant levels' object of the map's: a plain mesh, a child of its object, unselectable, without shadows"""
+    exact_obj = map_child(obj, name, EXACT_KEY)
     exact_obj.hide_select = True
     exact_obj.data.materials.append(parts_material())
     no_shadow(exact_obj)
@@ -863,6 +888,17 @@ class LaidOut:
             return [int(self.inner_rows[row])] + [int(u) for u in self.inner_neighbors[row] if u >= 0]
         return [int(v) for v in self.edge_rows[row - self.vertex_count]]
 
+    def stands(self, rows):
+        """piece_rows() of many pieces at once: (how many lattice rows each stands on, those rows in a row)"""
+        rows = np.asarray(rows, dtype=np.int64)
+        vertex = rows < self.vertex_count
+        table = np.full((len(rows), max(2, 1 + self.inner_neighbors.shape[1])), -1, dtype=np.int64)
+        table[vertex, 0] = self.inner_rows[rows[vertex]]
+        table[vertex, 1:1 + self.inner_neighbors.shape[1]] = self.inner_neighbors[rows[vertex]]
+        table[~vertex, :2] = self.edge_rows[rows[~vertex] - self.vertex_count]
+        on = table >= 0
+        return on.sum(axis=1), table[on]
+
 
 def build_level(lattice, obj, level_obj, world, level, center, settings, phases, shape, placer, radius=None):
     """Build a level into its object, around center (a lattice point of the level): its vertices and edges out to
@@ -992,7 +1028,11 @@ class MapState:
 
     def __init__(self, name):
         self.boundary = None
-        self.exact = None
+        self.exact = {}              # giant level -> the Exact holding its window
+        self.exact_built = False     # whether its giant levels' windows have been built (in the tick) once
+        self.exact_objects = {}      # giant level -> the name of the object its faces are in
+        self.exact_placed = {}       # giant levels' object name -> (world text, Exact) its transform is for
+        self.exact_emptied = False   # whether its giant levels' objects were emptied (exact_objects())
         self.failed = set()
         self.motion = schedule.motion_of(name)
         self.asked = {}              # level -> when its build on the worker thread was asked for
@@ -1084,7 +1124,7 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     # instances (built here, the window had it in the same tick)
     sinking = []
     if exact_async(lattice, state) and wanted:
-        have = set(state.exact.levels)
+        have = state.exact
         sinking = [k for k in range(first, boundary) if k not in have and drawn(lattice, k, first)
                    and any(o.get(LEVEL_KEY) == k and _built.get(o.name) is not None for o in objects)]
     instanced = rising + sinking + [k for k in wanted if k >= boundary and drawn(lattice, k, first)]
@@ -1326,7 +1366,7 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
             fade(level_obj, built, (camera - offset) / scale, settings)
     giant = [k for k in range(first, boundary) if drawn(lattice, k, first)] if wanted else []
     settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, window, giant, settings, shape, phases,
-                 placer, exact_landed)
+                 placer, below, exact_from, exact_landed)
 
 
 def _hide_level(level_obj, built):
@@ -1440,54 +1480,111 @@ def aim(level_obj, built, camera, window, view):
 
 # ----- the giant levels: their pieces in the window, exactly, as one mesh cut to it -----
 
-class ExactPiece:
-    """A giant level's piece in the window: its frame (axes as columns, float64, and its inverse) and size (map
-    units: a float, or with digits a Decimal, which can be past a float's range), the camera it was built for in its
-    own units (u, the same type), its faces cut to the window (corners from that camera, map units) with their colors,
-    and how far the camera is outside it (map units). at: that camera from the window's middle (Exact.center), map
-    units then (a level added to the window later was worked out for the camera then, Exact.add())"""
+class ExactFaces:
+    """Giant pieces' faces, a level's or one piece's: their corners in a row (from the camera they were built for, map
+    units then), how many each face has, and each face's color"""
 
-    def __init__(self, level, kind, frame, size, u, digits, faces, colors, distance):
-        self.level, self.kind, self.frame, self.size, self.u, self.digits = level, kind, frame, size, u, digits
-        self.inverse = np.linalg.inv(frame)
-        self.faces, self.colors, self.distance = faces, colors, distance
-        self.at = np.zeros(3)
+    def __init__(self, level, corners, sizes, colors):
+        self.level, self.corners, self.sizes, self.colors = level, corners, sizes, colors
 
-    def rescale(self, scale):
-        """In map units scale times bigger (a power of 2: a loop's), so exactly"""
-        if scale == 1.0:
-            return
-        if self.digits is None:
-            self.size = self.size / scale
-        else:
-            import decimal
-            with decimal.localcontext(prec=self.digits):
-                self.size = self.size / decimal.Decimal(scale)
-        self.distance /= scale
-        self.faces = [face / scale for face in self.faces]
+    @classmethod
+    def of(cls, level, faces, colors):
+        """One piece's, from its faces (each its corners, (m, 3)) and their colors"""
+        return cls(level, np.concatenate(faces), np.array([len(face) for face in faces], dtype=np.int64),
+                   np.array(colors, dtype=float))
 
-    def distance_at(self, move, shape):
-        """How far a camera moved by move (map units, from the one it was built for) is outside it, in map units"""
-        step = (self.inverse @ move).tolist()
-        if self.digits is None:
-            u = [a + b / self.size for a, b in zip(self.u, step)]
-            return min(prism.distance_one(u) for prism in shape.prisms[self.kind]) * self.size
-        import decimal
-        from decimal import Decimal
-        with decimal.localcontext(prec=self.digits):
-            u = [a + Decimal(b) / self.size for a, b in zip(self.u, step)]
-            return float(min(prism.distance_one(u) for prism in shape.prisms[self.kind]) * self.size)
+    @classmethod
+    def joined(cls, level, found):
+        """Many in one (a level's pieces built one at a time), or None for none"""
+        if not found:
+            return None
+        if len(found) == 1:
+            return found[0]
+        return cls(level, np.concatenate([f.corners for f in found]), np.concatenate([f.sizes for f in found]),
+                   np.concatenate([f.colors for f in found]))
+
+    def split(self, fine, window):
+        """Its faces split at the cubes of half side fine, 4 fine, 16 fine... under window round the camera (the core's
+        split_shells()): a mesh's corners are float32 from its middle, good to 2^-24 of how far they are, and a window
+        wider than the view has faces passing the camera with corners far off; split, a face's part near the camera
+        has its corners near. As it is without a core (level_windows() then keeps windows as wide as the view)."""
+        split = getattr(tiling._native, "split_shells", None)
+        if split is None or not fine < window or not len(self.sizes):
+            return self
+        corners, sizes, of = split(np.ascontiguousarray(self.corners, dtype=np.float64),
+                                   np.ascontiguousarray(self.sizes, dtype=np.int64), float(fine), float(window))
+        return ExactFaces(self.level, np.frombuffer(corners, dtype=np.float64).reshape(-1, 3),
+                          np.frombuffer(sizes, dtype=np.int64), self.colors[np.frombuffer(of, dtype=np.int64)])
+
+
+def core_faces(shape, settings, level, phase, kinds, counts, points, normals, stretch, scales, window, **camera):
+    """A level's giant pieces worked out for the window by the core (Rust: pieces.rs's giant_pieces(), as
+    surface.exact_piece_at() works one out), all in one ExactFaces, or None if no face reaches the window. Each
+    piece's kind, how many lattice points it stands on, those points (from its first, the level's own units) and
+    normals in a row, a vertex piece's stretch and an edge piece's scales (two a piece); camera: relative (the camera
+    from each piece's first point, the level's units, floats) and scale (a level unit in map units), or exact (that in
+    the mesh's units, three Fractions a piece), unit (the level's in the mesh's, a Fraction), rho and n."""
+    row = lambda values, kind=np.float64: np.ascontiguousarray(values, dtype=kind)
+    corners, sizes, index, _piece = tiling._native.giant_pieces(
+        shape.native(), row(kinds, np.int64), row(counts, np.int64), row(points), row(normals), row(stretch),
+        row(scales), float(window), **camera)
+    sizes = np.frombuffer(sizes, dtype=np.int64)
+    if not len(sizes):
+        return None
+    # A piece's color read once (face_colors())
+    used, at = np.unique(np.frombuffer(index, dtype=np.int64), return_inverse=True)
+    colors = np.array([piece_color(settings["pieces"][int(i)], phase) for i in used], dtype=float)
+    return ExactFaces(level, np.frombuffer(corners, dtype=np.float64).reshape(-1, 3), sizes, colors[at])
 
 
 class Exact(schedule.Window):
-    """The giant levels as built into the map's exact object (kept in memory, by map): its window (schedule.Window: the
-    object's mesh is from the camera then), the levels, and the pieces in the window. placed: the world text the
-    object's transform is for."""
+    """A build of giant levels' windows (one job's, kept in memory by map, MapState.exact): its world, the camera it
+    was for (schedule.Window's center, map units then: every face is from it), the view's window then (window: the
+    innermost cube its faces are split at, ExactFaces.split()), and each of its levels' window (map units then), faces
+    (ExactFaces, or None: nothing in the window) and cells' size where the drone was (map units then)"""
 
-    def __init__(self, world_text, n, levels, center, window):
+    def __init__(self, world_text, n, center, window, levels):
         super().__init__(world_text, n, center, window)
         self.levels = levels
-        self.pieces = []
+        self.number = next(_exact_numbers)      # (what its objects are placed for: an id() is used again once freed)
+
+
+_exact_numbers = itertools.count()
+
+
+# A giant level's window holds its pieces out to the lesser of LEVEL_CELLS of its own cells and the view's window (the
+# "window" setting times the clip end) times views (level_windows()), as a cube round the camera: the finest giant
+# levels' out to where they're handed over to instances on a climb (the view about a cell then, exact_ratio()), with a
+# cell of room for the drone to move; the coarser ones' far enough ahead to last a climb twice CLIMB_LEAD s (views: the
+# view grows by exp(rate * CLIMB_LEAD) in CLIMB_LEAD s, at least VIEWS_LEAST, at most VIEWS_MOST, a cube of each four
+# times the last splitting their faces). And a build asks for every level whose window won't hold the view CLIMB_LEAD s
+# from now (as long as it stays giant: settle_exact()), so the next build has them before they're wanted. One window as
+# wide as the view for every giant level, a fast climb outgrew in some 15 ms and built again whole, landing outgrown,
+# the giant levels the view wanted 2 to 4% there; a window each, asked for only once outgrown, 25 to 33%: each build
+# landed with the next few levels due.
+LEVEL_CELLS = 2.0
+CLIMB_LEAD = 0.5
+VIEWS_LEAST = 4.0
+VIEWS_MOST = 4.0 ** 9
+# How much wider each cube a window's faces are split at is than the one inside it (pieces.rs's SHELL_STEP)
+SHELL_STEP = 4.0
+
+
+def view_growth(rate):
+    """How much wider the view gets in CLIMB_LEAD s at rate (the drone's d(ln h)/dt, positive climbing:
+    schedule.Motion.descent): 1 hovering or diving"""
+    return math.exp(min(max(rate, 0.0) * CLIMB_LEAD, 30.0))
+
+
+def level_windows(lattice, world, levels, window, rate, below):
+    """Each giant level's window (map units) and its cells' size where the drone is (below), as the levels are asked
+    (level -> window, level -> size): LEVEL_CELLS of its cells, or the view's window (window) times views, whichever is
+    less, and never less than the view's; as wide as the view without a core to split faces (ExactFaces.split())"""
+    sizes = {k: float(size) for k, size in lattice.cell_sizes(world, levels, below).items()}
+    if getattr(tiling._native, "split_shells", None) is None:
+        return {k: window for k in levels}, sizes
+    views = min(max(view_growth(rate) ** 2, VIEWS_LEAST), VIEWS_MOST)
+    return {k: max(window, min(LEVEL_CELLS * sizes[k], views * window)) for k in levels}, sizes
 
 
 # The giant levels' window builds go before the levels' (background.submit()'s priority, lower first): a level handed
@@ -1496,153 +1593,187 @@ class Exact(schedule.Window):
 EXACT_PRIORITY = -1e29
 
 
-# The giant levels' window is built in the tick once this many of its builds on the worker thread have failed in a row
-# (exact_async()). After the first, one build that failed (its tiles pickled while the tick was changing them) left
-# the map building its windows in the tick for the rest of the flight, 0.6 s frozen at a time in a climb.
+# The giant levels' windows are built in the tick once this many of their builds on the worker thread have failed in
+# a row (exact_async()). After the first, one build that failed (its tiles pickled while the tick was changing them)
+# left the map building its windows in the tick for the rest of the flight, 0.6 s frozen at a time in a climb.
 EXACT_FAILURES = 3
 
 
 def exact_async(lattice, state):
-    """Whether the map's giant levels' window is built on the worker thread (settle_exact()): once there is one, if its
-    lattice can (lattice.add_levels_job()) and its builds there haven't kept failing (EXACT_FAILURES)"""
-    return (background.enabled and state.exact is not None and state.exact_failures < EXACT_FAILURES
+    """Whether the map's giant levels' windows are built on the worker thread (settle_exact()): once they've been
+    built in the tick once, if its lattice can (lattice.add_levels_job()) and its builds there haven't kept failing
+    (EXACT_FAILURES)"""
+    return (background.enabled and state.exact_built and state.exact_failures < EXACT_FAILURES
             and getattr(lattice, "add_levels_job", None) is not None)
 
 
-def exact_job(function, args, world, camera, window, levels, fresh, window_for):
-    """A giant levels' window build on the worker thread: lattice.add_levels_job()'s (function, args), function(*args)
-    -> (pieces, then: what the main thread does with them first, or None), its world args[0]; with what it was built
-    for (land_exact())"""
+def exact_build(world, camera, windows, sizes, window, found):
+    """Giant levels' pieces built for the camera (lattice.add_levels()'s, map units of world), each level's in its
+    window (windows), its cells sizes' big, as an Exact: each level's faces in one, split at the cubes from the view's
+    window up"""
+    by_level = {}
+    for faces in found:
+        by_level.setdefault(faces.level, []).append(faces)
+    levels = {}
+    for level, reach in windows.items():
+        faces = ExactFaces.joined(level, by_level.get(level))
+        levels[level] = (reach, None if faces is None else faces.split(window, reach), sizes[level])
+    return Exact(world.text(), world.n, np.array(camera, dtype=float), window, levels)
+
+
+def exact_job(function, args, world, camera, windows, sizes, window):
+    """A giant levels' windows build on the worker thread: lattice.add_levels_job()'s (function, args), function(*args)
+    -> (pieces, then: what the main thread does with them first, or None), its world args[0]; as (an Exact, then)"""
     # (In a build process if function builds_apart: background.call())
-    pieces, then = background.call(function, *args)
-    return world, camera, window, levels, fresh, window_for, pieces, then
+    found, then = background.call(function, *args)
+    return exact_build(world, camera, windows, sizes, window, found), then
+
+
+def land(state, built):
+    """An Exact taken in: its levels' windows the map's (each replacing the one it had, whose build lets its faces
+    go). Returns its levels."""
+    for level in built.levels:
+        old = state.exact.get(level)
+        if old is not None and old is not built:
+            old.levels.pop(level, None)
+        state.exact[level] = built
+    return set(built.levels)
 
 
 def land_exact(lattice, obj, state):
-    """The giant levels' window builds finished on the worker thread, taken into the map's window (a fresh one, or
-    the levels added to the one it was asked for, if that's still the map's): whether any was"""
-    landed = False
+    """The giant levels' window builds finished on the worker thread, taken in: the levels they built"""
+    landed = set()
     for _key, result in background.finished(exact_jobs_owner(obj)):
         if result is background.FAILED:
             state.exact_failures += 1
             continue
         state.exact_failures = 0
-        world, camera, window, levels, fresh, window_for, pieces, then = result
+        built, then = result
         if then is not None:
             then()
-        if fresh:
-            built = state.exact = Exact(world.text(), world.n, (), camera, window)
-        else:
-            built = state.exact
-            if built is None or built is not window_for:
-                continue
-        add_pieces(lattice, built, world, camera, pieces)
-        built.levels = tuple(sorted(set(built.levels) | set(levels)))
-        landed = True
+        landed |= land(state, built)
     return landed
 
 
-def add_pieces(lattice, built, world, camera, pieces):
-    """Giant levels' pieces (lattice.add_levels(): from camera, in world's map units) into the window, in its units"""
-    offset, scale = lattice.transform(world, world.text(), built)
-    at = (camera - offset) / scale - built.center
-    for piece in pieces:
-        piece.rescale(scale)
-        piece.at = at
-        piece.faces = [face + at for face in piece.faces]
-        built.pieces.append(piece)
-
-
 def settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, window, levels, settings, shape, phases,
-                 placer, landed=False):
-    """The giant levels' pieces in the window (add_levels()), built again when the camera's view (clip_end) reaches
-    past it or it's grown far wider than wanted (the drone has shrunk: its corners are float32 from its middle, so
-    they'd be a growing share of the drone's height off), and a level's own added or taken away when it crosses the
-    boundary; and put where they are in today's map. Loops don't build it: they only scale it, by a power of 2.
+                 placer, below, exact_from, landed=()):
+    """The giant levels' pieces, each level's in a window of its own (level_windows()) in an object of its own (with
+    faces in it), built again when the camera's view (clip_end) will reach past it CLIMB_LEAD s from now (climbing, the
+    view grows: view_growth(); no further than the view's reach while the level stays giant, its cells at least
+    exact_from drone heights), or with faces in it, when the drone has shrunk or moved so far that its faces near the
+    camera are too far from its middle for their float32 corners (OVERBUILT); a level's added or taken away when it
+    crosses the boundary; and each put where it is in today's map. Loops don't build them: they only scale them, by a
+    power of 2.
 
-    Once there's a window, a lattice that can (lattice.add_levels_job()) has those builds done on the worker thread
-    (exact_async()): the window stays as it was until they're taken in (land_exact(), at the start of the next
-    settle()), a level handed over meanwhile still instanced (sinking). Built here, the plane maps' took 50 to 110 ms
-    two or three times a loop, which a dive at a plane comes to once a second."""
-    exact_obj = exact_object(obj)
-    built = state.exact
-    # A loop changes only the window's transform (by a power of 2, exactly): it's the same window, the same size
-    rebuild = built is None
-    if not rebuild:
-        offset, scale = lattice.transform(world, text, built)
-        local = (camera - offset) / scale
-        rebuild = (not built.covers(float(np.linalg.norm(local - built.center)), clip_end / scale)
-                   or built.overbuilt(window / scale))
-    write = landed
-    if exact_async(lattice, state):
-        key = (exact_jobs_owner(obj), 0)
-        # A level no longer giant goes at once (its instances are drawn: it rose); those to add, and a fresh window,
-        # one job at a time. (Sets: a plane map has a thousand giant levels, and lists compared item by item cost the
-        # tick 5 ms.)
-        added = []
-        if built.levels != tuple(levels):
-            wanted, have = set(levels), set(built.levels)
-            if not have <= wanted:
-                built.pieces = [piece for piece in built.pieces if piece.level in wanted]
-                built.levels = tuple(level for level in built.levels if level in wanted)
-                have &= wanted
-                write = True
-            added = [level for level in levels if level not in have]
-        if (rebuild or added) and not background.pending(key):
-            asked = levels if rebuild else added
-            plain = settings.to_dict() if hasattr(settings, "to_dict") else settings
-            job = lattice.add_levels_job(world, camera, q, h, window, asked, plain, shape, phases, placer)
-            if job is not None:
-                function, args = job
-                background.submit(key, exact_job, function, args, args[0], np.array(camera, dtype=float), window,
-                                  tuple(asked), rebuild, built, priority=EXACT_PRIORITY)
-    else:
-        if rebuild:
-            built = state.exact = Exact(world.text(), world.n, (), np.array(camera, dtype=float), window)
+    Once they've been built once, a lattice that can (lattice.add_levels_job()) has those builds done on the worker
+    thread (exact_async()), one at a time, of every level due then: a level's window stays as it was until they're
+    taken in (land_exact(), at the start of the next settle()), a level handed over meanwhile still instanced (sinking).
+    Built here, the plane maps' took 50 to 110 ms two or three times a loop, which a dive at a plane comes to once a
+    second."""
+    changed = set(landed)
+    # A level no longer giant goes at once (its instances are drawn: it rose)
+    wanted = set(levels)
+    for level in [k for k in state.exact if k not in wanted]:
+        state.exact.pop(level).levels.pop(level, None)
+        changed.add(level)
+    # Due: never built, outgrown soon, or its faces too far from its middle (every level of a build is that far from it:
+    # measured once a build)
+    due = []
+    places = {}
+    growth = view_growth(state.motion.descent)
+    for level in levels:
+        built = state.exact.get(level)
+        if built is None:
+            due.append(level)
+            continue
+        at = places.get(built.number)
+        if at is None:
             offset, scale = lattice.transform(world, text, built)
-        # A level crossing the boundary (three times a loop) only adds or takes away its own pieces: the window's other
-        # levels stay as they were, and an added level's are taken to the window's units (map units when it was built)
-        if built.levels != tuple(levels):
-            built.pieces = [piece for piece in built.pieces if piece.level in levels]
-            added = [level for level in levels if level not in built.levels]
-            if added:
-                at = (camera - offset) / scale - built.center
-                for piece in lattice.add_levels(world, camera, q, h, window, added, settings, shape, phases, placer):
-                    piece.rescale(scale)
-                    piece.at = at
-                    piece.faces = [face + at for face in piece.faces]
-                    built.pieces.append(piece)
-            built.levels = tuple(levels)
-            rebuild = True
-        write |= rebuild
-    built = state.exact
-    offset, scale = lattice.transform(world, text, built)
-    if built.placed != text:
-        from mathutils import Matrix, Vector
-        built.placed = text
-        exact_obj.matrix_basis = Matrix.Translation(Vector(offset + scale * built.center)) @ Matrix.Scale(scale, 4)
-    if write:
-        write_exact(exact_obj, built)
+            at = places[built.number] = (float(np.linalg.norm((camera - offset) / scale - built.center)), scale)
+        distance, scale = at
+        reach, faces, size = built.levels[level]
+        # (The view while it stays giant: until its cells are exact_from drone heights)
+        grown = min(growth, max(size * scale / (exact_from * h), 1.0))
+        if not distance + grown * clip_end / scale <= reach or (
+                faces is not None and not max(built.window, SHELL_STEP * distance) <= schedule.OVERBUILT * window / scale):
+            due.append(level)
+    if due:
+        if exact_async(lattice, state):
+            key = (exact_jobs_owner(obj), 0)
+            if not background.pending(key):
+                windows, sizes = level_windows(lattice, world, due, window, state.motion.descent, below)
+                plain = settings.to_dict() if hasattr(settings, "to_dict") else settings
+                job = lattice.add_levels_job(world, camera, q, h, windows, due, plain, shape, phases, placer)
+                if job is not None:
+                    function, args = job
+                    background.submit(key, exact_job, function, args, args[0], np.array(camera, dtype=float),
+                                      windows, sizes, window, priority=EXACT_PRIORITY)
+        else:
+            windows, sizes = level_windows(lattice, world, due, window, state.motion.descent, below)
+            found = lattice.add_levels(world, camera, q, h, windows, due, settings, shape, phases, placer)
+            changed |= land(state, exact_build(world, camera, windows, sizes, window, found))
+            state.exact_built = True
+    objects = exact_objects(obj, state)
+    for level in changed:
+        built = state.exact.get(level)
+        faces = None if built is None else built.levels[level][1]
+        name = state.exact_objects.get(level)
+        if faces is None:
+            if name is not None:
+                del state.exact_objects[level]
+                state.exact_placed.pop(name, None)
+                if name in objects:
+                    objects[name].data.clear_geometry()
+                    objects[name].data.update()
+            continue
+        if name is None or name not in objects:
+            name = state.exact_objects[level] = free_exact_object(obj, state, objects).name
+        state.exact_placed.pop(name, None)
+        write_exact(objects[name], faces)
+    for level, name in state.exact_objects.items():
+        built = state.exact[level]
+        if state.exact_placed.get(name) != (text, built.number):
+            from mathutils import Matrix, Vector
+            offset, scale = lattice.transform(world, text, built)
+            state.exact_placed[name] = (text, built.number)
+            objects[name].matrix_basis = (Matrix.Translation(Vector(offset + scale * built.center))
+                                          @ Matrix.Scale(scale, 4))
 
 
-def write_exact(exact_obj, built):
-    """The exact object's mesh: the faces of every piece in the window"""
-    corners, sizes, colors = [np.zeros((0, 3))], [np.zeros(0, dtype=np.int64)], [np.zeros((0, 4))]
-    for piece in built.pieces:
-        for face, color in zip(piece.faces, piece.colors):
-            corners.append(face)
-            sizes.append([len(face)])
-            colors.append([color])
-    tiling.write_mesh(exact_obj, np.concatenate(corners), np.concatenate(sizes).astype(np.int64),
-                      np.concatenate(colors))
+def exact_objects(obj, state):
+    """The map's giant levels' objects (exact_object()'s and those made since, free_exact_object()), by name: the
+    first time a map's state asks, every one emptied (a file's are saved with the windows its flight had)"""
+    objects = {o.name: o for o in obj.children if o.get(EXACT_KEY) == obj.name}
+    if not state.exact_emptied:
+        state.exact_emptied = True
+        for o in objects.values():
+            o.data.clear_geometry()
+            o.data.update()
+    return objects
+
+
+def free_exact_object(obj, state, objects):
+    """A giant levels' object no level holds (made if there's none: one more of the map's children), added to
+    objects"""
+    held = set(state.exact_objects.values())
+    found = next((o for name, o in sorted(objects.items()) if name not in held), None)
+    if found is None:
+        found = exact_object(obj) if not objects else new_exact_object(obj, f"{obj.name}.parts.exact.{len(objects):02d}")
+        objects[found.name] = found
+    return found
+
+
+def write_exact(exact_obj, faces):
+    """A giant level's object's mesh: its window's faces (ExactFaces)"""
+    tiling.write_mesh(exact_obj, faces.corners, faces.sizes, faces.colors)
 
 
 def exact_piece(pieces, row, level, camera, local, window, shape, settings, phases, placer):
-    """A giant level's piece (row of pieces) worked out for the window: its frame and size from the lattice points it
-    stands on, the camera in its own units, how far it's outside the piece, and its faces cut to the window (a cube
-    2 window / size of its own units across, around the camera), each corner then from the camera in map units. In
-    float64 from Pieces (the camera there: local) without placer, or with placer()'s digits, exactly, from the map's
-    anchor. None if no face reaches the window."""
+    """A giant level's piece (row of pieces) worked out for the window, as ExactFaces: its frame and size from the
+    lattice points it stands on, the camera in its own units, and its faces cut to the window (a cube 2 window / size
+    of its own units across, around the camera), each corner then from the camera in map units. In float64 from Pieces
+    (the camera there: local) without placer, or with placer()'s digits, exactly, from the map's anchor. None if no
+    face reaches the window."""
     kind = int(pieces.kinds[row])
     rows = pieces.piece_rows(row)
     digits = None
@@ -1679,22 +1810,18 @@ def exact_piece(pieces, row, level, camera, local, window, shape, settings, phas
         inverse = inverse_3x3([[axes[c][r] for c in range(3)] for r in range(3)])
         relative = _sub(camera_typed, place)
         u = tuple(_dot(inverse[c], relative) / size for c in range(3))
-        distance = min(prism.distance_one(u) for prism in shape.prisms[kind])
         half = reach / size
         if scale is not None:
             # The pieces' units to the map's
             size = size * scale
         corners = window_faces(shape, kind, u, half, size, number)
         frame = np.array([[float(axes[c][i]) for c in range(3)] for i in range(3)])
-        distance = float(distance * size)
     if not corners:
         return None
     faces = [face @ frame.T for face, _ in corners]
     if turn is not None:
         faces = [face @ turn for face in faces]
-        frame = turn.T @ frame
-    colors = face_colors(settings, corners, level % phases)
-    return ExactPiece(level, kind, frame, size, u, digits, faces, colors, distance)
+    return ExactFaces.of(level, faces, face_colors(settings, corners, level % phases))
 
 
 def piece_axes(kind, points, normals, meet, stretch=None, top=None, scales=None):

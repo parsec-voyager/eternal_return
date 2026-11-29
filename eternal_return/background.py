@@ -481,7 +481,7 @@ class _Process:
         self.connection.send(("call", data))
         kind, payload = self.connection.recv()
         if kind == "error":
-            raise RuntimeError(f"in a build process:\n{payload}")
+            raise BuildFailed(f"in a build process:\n{payload}")
         return loads(payload)
 
     def close(self):
@@ -493,6 +493,10 @@ class _Process:
             self.process.wait(1.0)
         except subprocess.TimeoutExpired:
             self.process.kill()
+
+
+class BuildFailed(RuntimeError):
+    """A build that raised in its build process (whose connection is still in step: the next call can go to it)"""
 
 
 def _process_here():
@@ -524,8 +528,15 @@ def call(function, *args):
         if process is not None:
             try:
                 return process.call(function, args)
-            except (EOFError, OSError):
-                # The process went (killed, crashed): this build here, a new process for the next
+            except BuildFailed:
+                raise
+            except Exception as error:
+                # The process went (killed, crashed), or its answer couldn't be read, which leaves the connection out
+                # of step (every answer after it read from the middle of another): let it go, this build here, a new
+                # process for the next
+                if not isinstance(error, (EOFError, OSError)):
+                    print(f"Eternal Return: a build process's answer couldn't be read ({error!r}); it's let go")
+                process.close()
                 _here.process = None
     return function(*args)
 

@@ -936,7 +936,6 @@ class State:
         self.drawn = {}              # d -> (level object or None (a coarse level with nothing in sight), Drawn)
         self.giant = None            # giant_tint()'s answers: d -> (color, Drawn whose window is how far it holds)
         self.giant_walk = None       # its last walk's: (top, color, the level it's from, Drawn: how far it holds)
-        self.no_pieces = {}          # parts_substitution's giant levels with no 3D piece near the camera: d -> (shape, Drawn)
         self.giant_tiles = {}        # parts_substitution's giant levels' tiles: d -> (the kept level's origin_of(), its own
                                      # copy, trimmed)
         self.jobs = {}               # d -> a build under way on a worker thread: (when, priority, its middle, the

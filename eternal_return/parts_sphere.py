@@ -334,8 +334,9 @@ class Pieces:
 
 # ----- the giant levels -----
 
-def add_levels(chart, world, camera, q, h, window, levels, settings, shape, phases, placer):
-    """The giant levels' pieces within window of the camera (map units), as parts.ExactPieces, finest level first:
+def add_levels(chart, world, camera, q, h, windows, levels, settings, shape, phases, placer):
+    """The giant levels' pieces each within its window of the camera (windows: level -> map units), as
+    parts.ExactFaces, finest level first:
     - the drone's place in the level's cells from the anchor's digits and the point below it (cell_place()), its
       distances from the cell's corners and sides, against how far each kind of piece reaches (parts.Shape), with room
       for how far the chart is from a similarity over a cell (distortion()): far from every piece, or deep inside a
@@ -359,6 +360,7 @@ def add_levels(chart, world, camera, q, h, window, levels, settings, shape, phas
     nested = None                    # the vertex (a world point) the drone is deep inside the piece of
     for level in reversed(levels):
         C = chart.cell(world, level)
+        window = windows[level]
         k = reference - level
         rho = math.ldexp(window / c_reference, -k)
         hc = math.ldexp(h / c_reference, -k)
@@ -495,8 +497,8 @@ class SphereLattice:
         built.transform = (text, offset, scale)
         return offset, scale
 
-    def add_levels(self, world, camera, q, h, window, levels, settings, shape, phases, placer):
-        return add_levels(self.chart, world, camera, q, h, window, levels, settings, shape, phases, placer)
+    def add_levels(self, world, camera, q, h, windows, levels, settings, shape, phases, placer):
+        return add_levels(self.chart, world, camera, q, h, windows, levels, settings, shape, phases, placer)
 
 
 CUBE = CubeChart()
