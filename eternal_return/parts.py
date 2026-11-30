@@ -1506,11 +1506,20 @@ def aim(level_obj, built, camera, window, view):
         if view.turned(axes) + moved / max(nearest, 1e-300) <= VIEW_TURN:
             return
     built.aimed = (camera, view.axes)
-    # Along the level from the point below the camera
-    along = built.distance_points - (camera - height * up)
-    along -= np.outer(along @ up, up)
-    near = np.einsum("ij,ij->i", along, along) <= (view.build * built.cell) ** 2
-    steps = np.where(near | view.sees(built.distance_points, camera, window), FADE_STEPS, 0).astype(np.int16)
+    native = getattr(tiling._native, "view_shown", None)
+    if native is not None:
+        # (The core: ten thousand pieces' numpy a few times a second was a twentieth of a smooth map's tick)
+        floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+        steps = np.frombuffer(native(floats(built.distance_points), tuple(float(c) for c in camera), floats(view.axes),
+                                     (float(view.tangents[0]), float(view.tangents[1])), float(window),
+                                     tuple(float(c) for c in built.center_point), tuple(float(c) for c in up),
+                                     float(view.build * built.cell), FADE_STEPS), dtype=np.int16)
+    else:
+        # Along the level from the point below the camera
+        along = built.distance_points - (camera - height * up)
+        along -= np.outer(along @ up, up)
+        near = np.einsum("ij,ij->i", along, along) <= (view.build * built.cell) ** 2
+        steps = np.where(near | view.sees(built.distance_points, camera, window), FADE_STEPS, 0).astype(np.int16)
     if built.written is not None and np.array_equal(steps, built.written):
         return
     built.written = steps
