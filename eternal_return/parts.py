@@ -821,6 +821,27 @@ def foot_stretch(shape, slope):
     return stretch if stretch.ndim else float(stretch)
 
 
+def core_lay_out(inner, neighbors, edges, middle, points, normals, shape, slopes):
+    """LaidOut.lay_out()'s arithmetic by the core (Rust: layout.rs, without Python's lock): (the vertex pieces' sizes,
+    frames and places, the middle's index among them, the edge pieces' scales, frames, places, lengths, ups and tops),
+    or None without a core that has it. On a substitution map's worker threads, the numpy of a few thousand pieces held
+    Python's lock from the tick."""
+    native = getattr(tiling._native, "lay_out_pieces", None)
+    if native is None:
+        return None
+    floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+    whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
+    found = native(floats(points), floats(normals), whole(inner), whole(neighbors), int(neighbors.shape[1]),
+                   whole(np.reshape(edges, (-1, 2))), int(middle), None if slopes is None else floats(slopes),
+                   float(shape.heights[0]), float(shape.floor[0]), float(shape.plan[0]), float(shape.heights[1]),
+                   float(shape.meet))
+    sizes, frames, places, at, scales, edge_frames_, edge_places, lengths, ups, tops = found
+    rows = lambda b, width: np.frombuffer(b, dtype=np.float64).reshape(-1, width)
+    return (np.frombuffer(sizes, dtype=np.float64), rows(frames, 9).reshape(-1, 3, 3), rows(places, 3), at,
+            rows(scales, 2), rows(edge_frames_, 9).reshape(-1, 3, 3), rows(edge_places, 3),
+            np.frombuffer(lengths, dtype=np.float64), rows(ups, 3), np.frombuffer(tops, dtype=np.float64))
+
+
 class LaidOut:
     """A level's pieces as laid out on its lattice points near a vertex (lay_out()): each a place (its vertex, or by its
     edge's first vertex: edge_frames()), up, size, frame (axes as columns), kind, height and the point its distance is
@@ -832,39 +853,45 @@ class LaidOut:
         -1 for none, the first one its x axis), stretched down to the floor where that falls away (slopes: each
         point's, see foot_stretch(); none on a sphere), an edge piece along each of edges (pairs of rows)"""
         inner = np.flatnonzero(inner_mask)
-        # A vertex's size: the mean distance to its neighbors
         nb = neighbors[inner]
-        valid = nb >= 0
-        gaps = np.linalg.norm(points[np.where(valid, nb, 0)] - points[inner][:, None, :], axis=2)
-        sizes_v = np.sum(np.where(valid, gaps, 0.0), axis=1) / np.maximum(valid.sum(axis=1), 1)
-        toward = points[nb[:, 0]] - points[inner]
-        frames_v = upright_frames(toward, normals[inner])
-        places_v = points[inner]
-        if slopes is not None and _has(settings, "vertex"):
-            stretch = foot_stretch(shape, slopes[inner])
-            if np.any(stretch != 1.0):
-                # Along z about the top: z' = top + (z - top) stretch
-                frames_v = frames_v.copy()
-                frames_v[:, :, 2] *= stretch[:, None]
-                places_v = places_v + ((1.0 - stretch) * shape.heights[0] * sizes_v)[:, None] * normals[inner]
-        at = int(np.flatnonzero(inner == middle)[0])
+        found = core_lay_out(inner, neighbors, edges, middle, points, normals, shape,
+                             slopes if _has(settings, "vertex") else None)
+        if found is not None:
+            sizes_v, frames_v, places_v, at, self.edge_scales, frames_e, places_e, lengths, ups_e, tops_e = found
+        else:
+            # A vertex's size: the mean distance to its neighbors
+            valid = nb >= 0
+            gaps = np.linalg.norm(points[np.where(valid, nb, 0)] - points[inner][:, None, :], axis=2)
+            sizes_v = np.sum(np.where(valid, gaps, 0.0), axis=1) / np.maximum(valid.sum(axis=1), 1)
+            toward = points[nb[:, 0]] - points[inner]
+            frames_v = upright_frames(toward, normals[inner])
+            places_v = points[inner]
+            if slopes is not None and _has(settings, "vertex"):
+                stretch = foot_stretch(shape, slopes[inner])
+                if np.any(stretch != 1.0):
+                    # Along z about the top: z' = top + (z - top) stretch
+                    frames_v = frames_v.copy()
+                    frames_v[:, :, 2] *= stretch[:, None]
+                    places_v = places_v + ((1.0 - stretch) * shape.heights[0] * sizes_v)[:, None] * normals[inner]
+            at = int(np.flatnonzero(inner == middle)[0])
+            i, j = edges[:, 0], edges[:, 1]
+            # Each edge's ends' vertex sizes over its length (edges join inner points, which have sizes)
+            size_of = np.zeros(len(points))
+            size_of[inner] = sizes_v
+            lengths = np.linalg.norm(points[j] - points[i], axis=1)
+            self.edge_scales = np.stack([size_of[i], size_of[j]], axis=1) / lengths[:, None]
+            frames_e, places_e, lengths = edge_frames(points[i], points[j], normals[i], normals[j], shape.meet,
+                                                      self.edge_scales)
+            ups_e = normals[i] + normals[j]
+            ups_e /= np.linalg.norm(ups_e, axis=1, keepdims=True)
+            # Its height in its sizes: z is in its ends' vertex sizes, the size in edge lengths
+            tops_e = shape.heights[1] * 0.5 * (self.edge_scales[:, 0] + self.edge_scales[:, 1])
         self.center_frame = (points[inner][at], normals[inner][at], float(sizes_v[at]))
         i, j = edges[:, 0], edges[:, 1]
-        # Each edge's ends' vertex sizes over its length (edges join inner points, which have sizes)
-        size_of = np.zeros(len(points))
-        size_of[inner] = sizes_v
-        lengths = np.linalg.norm(points[j] - points[i], axis=1)
-        self.edge_scales = np.stack([size_of[i], size_of[j]], axis=1) / lengths[:, None]
-        frames_e, places_e, lengths = edge_frames(points[i], points[j], normals[i], normals[j], shape.meet,
-                                                  self.edge_scales)
-        ups_e = normals[i] + normals[j]
-        ups_e /= np.linalg.norm(ups_e, axis=1, keepdims=True)
         blocks = []
         if _has(settings, "vertex"):
             blocks.append((places_v, normals[inner], sizes_v, frames_v, 0, shape.heights[0], points[inner]))
         if _has(settings, "edge"):
-            # Its height in its sizes: z is in its ends' vertex sizes, the size in edge lengths
-            tops_e = shape.heights[1] * 0.5 * (self.edge_scales[:, 0] + self.edge_scales[:, 1])
             blocks.append((places_e, ups_e, lengths, frames_e, 1, tops_e, 0.5 * (points[i] + points[j])))
         # The lattice rows each piece stands on, worked out when asked for (piece_rows())
         self.vertex_count = len(inner) if _has(settings, "vertex") else 0
