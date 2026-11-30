@@ -15,7 +15,7 @@ set -u
 cd "${0:A:h}/.."
 # Awake for as long as this runs: the Mac idles to sleep with nobody at the keyboard, however busy, and a battery left
 # overnight then flies its realtime flights in the few seconds of each maintenance wake
-caffeinate -i -w $$ &
+caffeinate -i -w $$ &!      # &!: no job of the script's, so no wait waits for it (it waits for the script)
 # The maps flown when none are given: one of every kind of map the add-on draws, so a change that breaks one kind
 # shows. (With no Penrose map with frames here, a pickling bug that broke every Penrose and Darb map with frames went
 # out with the build processes, retrying a failed build for 2.5 hours on the first one flown.) A new kind of map gets a
