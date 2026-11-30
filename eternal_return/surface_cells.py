@@ -145,6 +145,39 @@ class CellLevel(SS.Level):
         self.reroot()
 
 
+def core_tiles(world, level, M, center, window, start):
+    """tiles()' walk by the core (Rust: cells.rs, the same faces, roots and cells, without Python's lock: the walk was
+    some three tenths of a cells floor build), its cells set in level: True, or False without a core that has it"""
+    native = getattr(surface._native, "surface_cells", None)
+    top = world.topology
+    if native is None:
+        return False
+    mesh, handle = top.core_mesh(), world.core()
+    if mesh is None or handle is None:
+        return False
+    asked = (M, float(level.scale), tuple(float(c) for c in center), float(window), CELL_REACH,
+             (int(start[0]), int(start[1]), int(start[2])))
+    if top.chart.flat_cells:
+        found = native(mesh, handle, None, *asked)
+    else:
+        core = top.chart.core()
+        if core is None:
+            return False
+        found = top.chart._core_ask(core, lambda: native(mesh, handle, core, *asked))
+    face_bytes, kind_bytes, coef_bytes, roots = found
+    for f, I, J, place in roots:
+        level.roots[f] = [(I, J), np.array(place), float(Fraction(I, M)), float(Fraction(J, M))]
+    face = np.frombuffer(face_bytes, dtype=np.int64)
+    if len(face):
+        count = len(face)
+        level.set_tiles(face, np.frombuffer(kind_bytes, dtype=np.int8), np.zeros(count, np.int8),
+                        np.zeros(count, bool), np.frombuffer(coef_bytes, dtype=np.int64).reshape(-1, 2))
+        kept = set(face.tolist())
+        level.roots = {f: r for f, r in level.roots.items() if f in kept}
+    level.window = window
+    return True
+
+
 def tiles(world, faces, d, center, window):
     """Level d's cells within window (map units) of center (this world's map units), as a CellLevel: face by face from
     the one below center, in each a root (the level's lattice point nearest where the walk came in) placed exactly and
@@ -158,6 +191,8 @@ def tiles(world, faces, d, center, window):
     below = surface.Below(world, center)
     u, v = below.cell_place(d)
     queue = [(below.face, *surface.nearest_point(top._sides[below.face], u, v, M))]
+    if core_tiles(world, level, M, center, window, queue[0]):
+        return level
     done = set()
     out_face, out_kind, out_coef = [], [], []
     while queue:
