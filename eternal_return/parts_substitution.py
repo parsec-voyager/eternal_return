@@ -842,6 +842,11 @@ def giant_faces(world, pieces, rows, floats, local, camera_point, window, shape,
         # rho about 1)
         grown = int(2 * pieces.d * rule.log_loop / math.log(2.0))
         bits = grown + world.n + max(0, int(-math.log2(max(h, 1e-300)))) + 128
+        core = core_ring_faces(world, pieces, given, on, stretch, scales, camera_point, bits, window, shape, settings,
+                               phase)
+        if core is not None:
+            found += core
+            continue
         points, relative, start = [], [], 0
         for count in counts.tolist():
             background.give_way()
@@ -854,6 +859,33 @@ def giant_faces(world, pieces, rows, floats, local, camera_point, window, shape,
                                      relative, window, shape, settings, phase,
                                      unit=q_fraction(rule.q_grow(-pieces.d), bits))
     return found
+
+
+def core_ring_faces(world, pieces, given, on, stretch, scales, camera_point, bits, window, shape, settings, phase):
+    """giant_faces()' exact way by the core (Rust: giant.rs's ring_level, each corner's exact point and the camera's
+    exact offset from each piece's first, then the pieces, without Python's lock: Fractions a corner at a time in
+    Python), as giant_faces() gives them; None without a core that has it, or roots that aren't whole numbers"""
+    native = getattr(SS._native, "ring_giant_level", None)
+    level, top = pieces.level, world.topology
+    if native is None or shape.native() is None:
+        return None
+    handle, smooth = pieces.faces.core(top), None
+    if handle is None and getattr(SS._native, "LEVEL_SMOOTH", False) and hasattr(top.chart, "_core_ask"):
+        smooth = top.chart.core()
+        handle = pieces.faces.core(top, flat=False) if smooth is not None else None
+    if handle is None or not all(type(c) is int for root in level.roots.values() for c in root[0]):
+        return None
+    near, row = pieces.near, np.ascontiguousarray
+    kinds, counts = given
+    asked = (shape.native(), pieces.d, [(f, root[0]) for f, root in level.roots.items()], row(kinds, dtype=np.int64),
+             row(counts, dtype=np.int64), row(near.copy_face[on], dtype=np.int64),
+             row(near.copy_rel[on], dtype=np.int64), row(pieces.normals[on], dtype=np.float64),
+             row(stretch, dtype=np.float64), row(scales, dtype=np.float64), tuple(camera_point), int(bits),
+             float(window), float(world.rho), int(world.N))
+    ask = lambda chart: native(handle, chart, *asked)
+    corners, sizes, index, _row = top.chart._core_ask(smooth, lambda: ask(smooth)) if smooth is not None else ask(None)
+    faces = parts.faces_of_core(pieces.d, settings, phase, corners, sizes, index)
+    return [] if faces is None else [faces]
 
 
 def built_pieces(world, faces, tiles, center, radius, settings, shape):
