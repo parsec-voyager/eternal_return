@@ -1927,6 +1927,31 @@ def refine_smooth(corners, faces, near, chart, M, scale, at, bases):
     return np.concatenate(out_corners), np.concatenate(out_faces), len(out_corners) > 1
 
 
+def core_floor(world, M, scale, camera, window, start, height):
+    """build_floor()'s walk by the core (Rust: floor.rs, the same cells, split the same way, without Python's lock: a
+    curved face's cells placed a face at a time through the chart's Python were most of a floor build): (corners (m,
+    3), sizes, faces, whether any cell split), or None without a core that has it"""
+    native = getattr(_native, "surface_floor", None)
+    top = world.topology
+    if native is None:
+        return None
+    mesh, handle = top.core_mesh(), world.core()
+    if mesh is None or handle is None:
+        return None
+    asked = (M, float(scale), tuple((np.asarray(camera, dtype=float) / world.rho).tolist()), float(window),
+             FLOOR_REACH, (int(start[0]), int(start[1]), int(start[2])), float(height), FLOOR_MAX_CELLS,
+             FLOOR_FLATNESS, FLOOR_SPLITS)
+    if top.chart.flat_cells:
+        corners, sizes, faces, split = native(mesh, handle, None, *asked)
+    else:
+        core = top.chart.core()
+        if core is None:
+            return None
+        corners, sizes, faces, split = top.chart._core_ask(core, lambda: native(mesh, handle, core, *asked))
+    return (np.frombuffer(corners, dtype=np.float64).reshape(-1, 3), np.frombuffer(sizes, dtype=np.int64),
+            np.frombuffer(faces, dtype=np.int64), bool(split))
+
+
 def build_floor(world, camera, below, window, settings_cells):
     """The cells of the floor's level within window of the camera (map units), each corner from the camera, as
     (corners (m, 3), corners per face, colors, level, whether any cell was split). A coarse level's from its whole lattice (LevelLattice), at a
@@ -1976,6 +2001,12 @@ def build_floor(world, camera, below, window, settings_cells):
         scale = world.rho * power(world.k, world.n - level)      # map units per the level's own (the mesh's times M)
         u, v = below.cell_place(level)
         queue = [(below.face, *nearest_point(top._sides[below.face], u, v, M))]
+        found = core_floor(world, M, scale, camera, window, queue[0], height)
+        if found is not None:
+            corners, sizes, faces, split = found
+            if not len(sizes):
+                return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros((0, 4)), level, False
+            return corners, sizes, top.colors[faces], level, split
         done = set()
         while queue and sum(len(c) for c, _ in out) < FLOOR_MAX_CELLS:
             f, IR, JR = queue.pop(0)
