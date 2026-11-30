@@ -82,12 +82,39 @@ _results = {}                # key -> result, finished and not yet taken
 _ran = {}                    # key -> how long its last job ran (s): what a build costs (schedule.Costs)
 _number = 0
 _threads = []
-# How many worker threads: numpy lets go of Python's lock in its array loops, so two builds run on two cores at once
-# for the most part (on one, a fast glide's 3D parts, strapwork and cuts kept it busy 9 s of 10, and the strapwork's
-# builds waited up to 2 s). Each runs its builds in a process of its own (PROCESSES): three were no more
-# of the view drawn in time than two on an M1, and the flight's own frames over 33 ms went from 7 to 51 (three build
-# processes and Blender's main thread filled its four fast cores)
-WORKERS = 2
+def fast_cores():
+    """The machine's fast physical cores: on macOS its performance cores (an M1's 4 of its 8), on Linux its physical
+    cores, elsewhere its logical processors halved (two threads a core, as most have); at least 1"""
+    try:
+        if sys.platform == "darwin":
+            for name in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+                found = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=2).stdout.strip()
+                if found:
+                    return max(1, int(found))
+        elif sys.platform.startswith("linux"):
+            cores, physical = set(), None
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    key, _, value = line.partition(":")
+                    key = key.strip()
+                    if key == "physical id":
+                        physical = value.strip()
+                    elif key == "core id":
+                        cores.add((physical, value.strip()))
+            if cores:
+                return len(cores)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+# How many worker threads: the fast cores but two, kept for Blender's main thread and its drawing, at least 2 and at most
+# 4. Each runs its builds in a process of its own (PROCESSES), so a worker is a core's work. On an M1 (4 performance
+# cores: 2), a third took every map's tick median up 1.2 to 2.5 ms and made frames over 33 ms come 1.5 to 2 times as
+# often, for about 1.5 points less of the view missing on one map (tile_monkey), nothing on the others; past 4 it's not
+# been measured. Two builds at once rather than one: on one, a fast glide's 3D parts, strapwork and cuts kept it busy 9 s
+# of 10, and the strapwork's builds waited up to 2 s.
+WORKERS = min(max(fast_cores() - 2, 2), 4)
 # Beside them, worker threads (each with a build process of its own) that join in only while a map is behind: one
 # takes a job only when EXTRA_BACKLOG jobs worth EXTRA_WORTH or more are waiting (a job's worth is its priority's
 # negative: schedule.value(); a build that leaves nothing missing is worth far under 1, one that draws a missing level
