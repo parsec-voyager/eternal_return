@@ -1264,20 +1264,8 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     ahead_cells = float(setting(settings, "ahead"))
     in_view = worker and state.on_worker and sight is not None and ahead_cells > build
 
-    def share(level, radius):
-        """The share of the view a build of level out to radius cells puts its pieces in (schedule.view_share(),
-        times INK)"""
-        return INK * (1.0 if math.isinf(radius) else schedule.view_share(radius * sizes[level], h))
-
-    def cells_away(level, cells):
-        """How long until the drone has flown that many of level's cells (0 if it has)"""
-        if cells <= 0.0:
-            return 0.0
-        return cells * sizes[level] / speed if speed > 0.0 else 10.0
-
-    # What's due: (stake, wanted in s, level, its object, radius, lead, the point to build round or None)
-    due = []
-    # The early ones soonest wanted first, should the level objects ("count") run out
+    # Each level due its object: the early ones soonest wanted first, should the level objects ("count") run out
+    levels = []
     for level in instanced + sorted(early, key=early.get):
         if level in sinking:
             # Only kept drawn as it was until the giant levels' window has it: not built again
@@ -1289,75 +1277,12 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
             level_obj = by_level[level] = free.pop()
             level_obj[LEVEL_KEY] = level
             _built.pop(level_obj.name, None)
-        if level in early:
-            # Built once, out to "build", round where the drone will be when it's wanted (schedule.Motion.travel());
-            # built again only after it's wanted
-            built = _built.get(level_obj.name)
-            if built is None or built.level != level or abs(world.n - built.n) > LOOPS_STALE:
-                t = early[level]
-                at = q + velocity * state.motion.travel(t)
-                due.append((share(level, build), t, level, level_obj, build, margin, at))
-            continue
-        # The coarsest level has none coarser going on past its edge: it reaches as far as the window, if it can
-        viewed = in_view and level != first
-        radius = (lattice.first_radius(world, level, build, window / sizes[level] + margin) if level == first
-                  else ahead_cells if viewed else build)
-        # How far the drone may move from where it was built round before it's built again: with the view's reach,
-        # what's shown all round moves with the drone (aim()), so "margin" as much a share of "ahead" as of "build"
-        step = margin * ahead_cells / build if viewed else margin
-        # Its lead, cells: with the view's reach, as far as keeps the drone's "build" all round inside what's built
-        # when the build is asked for (two leads behind its center), and it's built again once the point a lead ahead
-        # of the drone is that lead and "step" past its center: a build lasts 2.5 times the flight it did
-        led = (ahead_cells - build) / 2.0 if viewed else margin
-        if viewed:
-            step += led
-        built = _built.get(level_obj.name)
-        behind = False
-        if built is not None and built.level == level and math.isfinite(built.radius) and math.isfinite(radius):
-            # One the drone has left the build of shows nothing round it: built again as if never built (its quick
-            # build first). Asked for its full reach, a coarse level's was ten times the quick build's cost for the
-            # same share of the view, and it waited a second and a half behind the floor's
-            offset, scale = lattice.transform(world, text, built)
-            behind = built.away((soon - offset) / scale) > built.radius
-        if built is None or built.level != level or abs(world.n - built.n) > LOOPS_STALE or behind:
-            # A level with nothing of its own drawn is built out to "build" first, a tenth of the pieces of "ahead", and
-            # out to its full reach after (below): in a fast dive some six new levels came a second, each built in full
-            # (about 110 ms on a worker thread), and most were passed before they were drawn, the view only floor
-            quick = viewed and math.isfinite(radius)
-            reach = build if quick else radius
-            due.append((share(level, reach), 0.0, level, level_obj, reach, margin if quick else led, None))
-            continue
-        if math.isinf(radius):
-            continue
-        offset, scale = lattice.transform(world, text, built)
-        if built.radius != radius:
-            # Its quick build (above), or a reach that's changed: built to radius, worth the ring it adds, wanted once
-            # the drone nears the edge of what's there
-            moved = built.away((soon - offset) / scale)
-            if built.radius >= radius:
-                stake, needed_in = schedule.REFRESH * share(level, radius), 0.0
-            else:
-                stake = max(share(level, radius) - share(level, max(built.radius - moved, 0.0)), 0.0)
-                needed_in = cells_away(level, built.radius - margin - moved)
-            due.append((stake, needed_in, level, level_obj, radius, led, None))
-            continue
-        moved = built.away((soon + lead(level, led) - offset) / scale)
-        if moved > step:
-            # Worth the share of the view it adds to what's still in reach of the last build round the drone, wanted
-            # once the drone will be near its edge when it lands
-            stake = max(share(level, radius) - share(level, max(radius - moved, 0.0)), schedule.REFRESH * share(
-                level, radius))
-            due.append((stake, cells_away(level, radius - step - moved), level, level_obj, radius, led, None))
+        levels.append((level, level_obj))
     plain = None
-    # What each is worth (schedule.value(), by the same rule as the floor's), the best asked for first (a tick asks for
-    # budget s at most)
-    parts_wait = state.motion.wait("parts")
-    rated = []
-    for stake, needed_in, level, level_obj, radius, led, at in due:
-        kind, units = cost_kind(radius)
-        cost = state.motion.costs.guess(kind, units, COST_FIRST)
-        rated.append((schedule.priority(stake, needed_in, parts_wait, cost), level, level_obj, radius, led, at))
-    for priority, level, level_obj, radius, led, at in sorted(rated, key=lambda r: r[0]):
+    # What each is worth, the best asked for first (a tick asks for budget s at most)
+    rated = rated_builds(lattice, world, text, levels, early, sizes, state.motion, h, q, soon, velocity, speed, facing,
+                         margin, build, ahead_cells, first, window, in_view)
+    for priority, level, level_obj, radius, led, at in rated:
         if time.perf_counter() - start > budget:
             break
         key = (owner, level)
@@ -1422,6 +1347,123 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     giant = list(range(first, boundary, every)) if wanted else []
     settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, window, giant, settings, shape, phases,
                  placer, below, exact_from, exact_landed, flying)
+
+
+def rated_builds(lattice, world, text, levels, early, sizes, motion, h, q, soon, velocity, speed, facing, margin, build,
+                 ahead, first, window, in_view):
+    """The builds due this tick, the most worth first (schedule.value(), by the same rule as the floor's): (priority,
+    level, its object, the radius it's built out to, its lead in cells, the point to build round or None) for levels
+    ((level, its object), in turn), with each level's cells (sizes), the early ones' times (early), and the drone h high
+    over q, where it will be when a build asked for now is written (soon), its velocity and speed, how much it looks the
+    way it flies (facing: its lead along the flight, LEAD_MOST), the settings' "margin", "build" and "ahead", the first
+    level and the window, and whether the view's reach is on (in_view)."""
+    lead = lambda level, cells: (velocity * (facing * min(cells * sizes[level], speed * LEAD_MOST) / speed)
+                                 if facing > 0.0 else np.zeros(3))
+
+    def share(level, radius):
+        """The share of the view a build of level out to radius cells puts its pieces in (schedule.view_share(),
+        times INK)"""
+        return INK * (1.0 if math.isinf(radius) else schedule.view_share(radius * sizes[level], h))
+
+    def cells_away(level, cells):
+        """How long until the drone has flown that many of level's cells (0 if it has)"""
+        if cells <= 0.0:
+            return 0.0
+        return cells * sizes[level] / speed if speed > 0.0 else 10.0
+
+    # What's due: (stake, wanted in s, level, its object, radius, lead, the point to build round or None)
+    due = []
+    for level, level_obj in levels:
+        if level in early:
+            # Built once, out to "build", round where the drone will be when it's wanted (schedule.Motion.travel());
+            # built again only after it's wanted
+            built = _built.get(level_obj.name)
+            if built is None or built.level != level or abs(world.n - built.n) > LOOPS_STALE:
+                t = early[level]
+                at = q + velocity * motion.travel(t)
+                due.append((share(level, build), t, level, level_obj, build, margin, at))
+            continue
+        # The coarsest level has none coarser going on past its edge: it reaches as far as the window, if it can
+        viewed = in_view and level != first
+        radius = (lattice.first_radius(world, level, build, window / sizes[level] + margin) if level == first
+                  else ahead if viewed else build)
+        # How far the drone may move from where it was built round before it's built again: with the view's reach,
+        # what's shown all round moves with the drone (aim()), so "margin" as much a share of "ahead" as of "build"
+        step = margin * ahead / build if viewed else margin
+        # Its lead, cells: with the view's reach, as far as keeps the drone's "build" all round inside what's built
+        # when the build is asked for (two leads behind its center), and it's built again once the point a lead ahead
+        # of the drone is that lead and "step" past its center: a build lasts 2.5 times the flight it did
+        led = (ahead - build) / 2.0 if viewed else margin
+        if viewed:
+            step += led
+        built = _built.get(level_obj.name)
+        behind = False
+        if built is not None and built.level == level and math.isfinite(built.radius) and math.isfinite(radius):
+            # One the drone has left the build of shows nothing round it: built again as if never built (its quick
+            # build first). Asked for its full reach, a coarse level's was ten times the quick build's cost for the
+            # same share of the view, and it waited a second and a half behind the floor's
+            offset, scale = lattice.transform(world, text, built)
+            behind = built.away((soon - offset) / scale) > built.radius
+        if built is None or built.level != level or abs(world.n - built.n) > LOOPS_STALE or behind:
+            # A level with nothing of its own drawn is built out to "build" first, a tenth of the pieces of "ahead", and
+            # out to its full reach after (below): in a fast dive some six new levels came a second, each built in full
+            # (about 110 ms on a worker thread), and most were passed before they were drawn, the view only floor
+            quick = viewed and math.isfinite(radius)
+            reach = build if quick else radius
+            due.append((share(level, reach), 0.0, level, level_obj, reach, margin if quick else led, None))
+            continue
+        if math.isinf(radius):
+            continue
+        offset, scale = lattice.transform(world, text, built)
+        if built.radius != radius:
+            # Its quick build (above), or a reach that's changed: built to radius, worth the ring it adds, wanted once
+            # the drone nears the edge of what's there
+            moved = built.away((soon - offset) / scale)
+            if built.radius >= radius:
+                stake, needed_in = schedule.REFRESH * share(level, radius), 0.0
+            else:
+                stake = max(share(level, radius) - share(level, max(built.radius - moved, 0.0)), 0.0)
+                needed_in = cells_away(level, built.radius - margin - moved)
+            due.append((stake, needed_in, level, level_obj, radius, led, None))
+            continue
+        moved = built.away((soon + lead(level, led) - offset) / scale)
+        if moved > step:
+            # Worth the share of the view it adds to what's still in reach of the last build round the drone, wanted
+            # once the drone will be near its edge when it lands
+            stake = max(share(level, radius) - share(level, max(radius - moved, 0.0)), schedule.REFRESH * share(
+                level, radius))
+            due.append((stake, cells_away(level, radius - step - moved), level, level_obj, radius, led, None))
+    parts_wait = motion.wait("parts")
+    rated = []
+    for stake, needed_in, level, level_obj, radius, led, at in due:
+        kind, units = cost_kind(radius)
+        cost = motion.costs.guess(kind, units, COST_FIRST)
+        rated.append((schedule.priority(stake, needed_in, parts_wait, cost), level, level_obj, radius, led, at))
+    return sorted(rated, key=lambda r: r[0])
+
+
+def given_due(lattice, world, text, levels, early, sizes, motion, h, q, soon, velocity, speed, facing, margin, build,
+              ahead, first, window, in_view):
+    """rated_builds()'s question as the core's frames_due() takes it (Rust: frames.rs), plain data: the tick's numbers,
+    the tunables (this module's and schedule's: the source of truth), and each level with its cells, its early time,
+    how far the first reaches, and its last build (placed: lattice.transform())"""
+    point = lambda v: tuple(float(c) for c in v)
+    tick = (float(h), point(q), point(soon), point(velocity), float(speed), float(facing), float(motion.descent),
+            int(world.n), float(margin), float(build), float(ahead), int(first), bool(in_view),
+            float(motion.wait("parts")), float(motion.costs.guess("parts", 1.0, COST_FIRST)),
+            float(motion.costs.guess("parts whole", 1.0, COST_FIRST)))
+    tunables = (INK, schedule.REFRESH, schedule.VIEW_REACH, schedule.URGENCY_TIME, LEAD_MOST, LOOPS_STALE)
+    asked = []
+    for level, level_obj in levels:
+        built = _built.get(level_obj.name)
+        record = None
+        if built is not None:
+            offset, scale = lattice.transform(world, text, built)
+            record = (int(built.level), int(built.n), float(built.radius), point(built.center_point),
+                      point(built.center_up), float(built.cell), point(offset), float(scale))
+        reach = float(lattice.first_radius(world, level, build, window / sizes[level] + margin)) if level == first else 0.0
+        asked.append((int(level), float(sizes[level]), early.get(level), reach, record))
+    return tick, tunables, asked
 
 
 def _hide_level(level_obj, built):
