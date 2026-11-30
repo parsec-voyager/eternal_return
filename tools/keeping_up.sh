@@ -7,6 +7,7 @@
 #
 #     tools/keeping_up.sh <out dir> [<map.blend> ...]          (no maps: DEFAULT_MAPS, every kind)
 #     MODES="dive glide" DIVE=18 BACK=12 MEMORY=7000 tools/keeping_up.sh ...
+#     CORE=<folder> tools/keeping_up.sh ...      (flown with an eternal_return_core wheel unpacked there, not the installed one)
 #
 # A 0.0% run counts only once its loops are checked (the drone may have flown off the map): every line has its loops.
 
@@ -38,6 +39,9 @@ modes=(${=MODES:-dive glide turns})
 dive=${DIVE:-18}
 back=${BACK:-12}
 memory=${MEMORY:-7000}
+# A core of one's own: on the module path ahead of the installed one, which Blender's Python reads only if told to
+core=(); [[ -n ${CORE:-} ]] && core=(env PYTHONPATH=${CORE:A})
+system=(); [[ -n ${CORE:-} ]] && system=(--python-use-system-env)
 (( $# )) || set -- $DEFAULT_MAPS
 for map in "$@"; do
     [[ -f $map ]] || { echo "== no map $map"; exit 1; }
@@ -54,7 +58,7 @@ for map in "$@"; do
         fi
         flight=$out/${name}_$mode
         mkdir -p $flight
-        MISSING_OUT=$flight MISSING_EVERY=90 tools/guard.sh $memory $BLENDER -b $map --python tools/flight_sim.py -- \
+        MISSING_OUT=$flight MISSING_EVERY=90 $core tools/guard.sh $memory $BLENDER -b $map $system --python tools/flight_sim.py -- \
             $plan --out $flight --every 100000 --size 800x450 --addon working --timing --realtime \
             --probe tools/probes/missing_view.py > $flight.out 2>&1
         echo "== $name $mode: $(grep -c LOOP $flight/events.txt 2>/dev/null) loops |" \
@@ -66,7 +70,7 @@ for map in "$@"; do
     plan=$out/${name}_dive.json
     if [[ -s $plan ]]; then
         flight=$out/${name}_seams
-        tools/guard.sh $memory $BLENDER -b $map --python tools/flight_sim.py -- $plan --out $flight --every 90 \
+        $core tools/guard.sh $memory $BLENDER -b $map $system --python tools/flight_sim.py -- $plan --out $flight --every 90 \
             --size 640x360 --addon working > $flight.out 2>&1
         echo "== $name seams: $(grep '^FLIGHT done' $flight.out | grep -o '[0-9]* loops.*jumps') |" \
              "$(grep -c Traceback $flight.out) tracebacks"
