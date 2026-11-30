@@ -60,7 +60,10 @@ def different(a, b, where, found, most=6, seen=None):
         if (id(a), id(b)) in seen:
             return
         seen.add((id(a), id(b)))
-    if type(a) is not type(b):
+    if type(a) is not type(b) and {type(a).__name__, type(b).__name__} == {"CoreKeys", "list"}:
+        # (A lattice's keys as the core gives them, surface.CoreKeys, are the list of key tuples they stand for)
+        different(list(a), list(b), where, found, most, seen)
+    elif type(a) is not type(b):
         found.append(f"{where}: {type(a).__name__} against {type(b).__name__}")
     elif isinstance(a, np.ndarray):
         if a.shape != b.shape or a.dtype != b.dtype:

@@ -67,6 +67,10 @@ except ImportError:          # tests import it by itself
     import sphere
     import tiling
     from cyclotomic import q_add, q_mul, q_scale
+try:
+    from eternal_return_core import _native
+except ImportError:
+    _native = None
 
 PROPERTY = "surface"
 STATE = "surface_state"
@@ -740,6 +744,18 @@ class Topology:
         c = (N * mean[rows]).sum(axis=1)
         np.maximum.at(out, rows, np.sqrt(np.maximum(1.0 - c * c, 0.0)) / np.maximum(c, 0.2))
         return out
+
+    def core_mesh(self):
+        """The core's mesh (Rust: each face's corners, its sides' edges, and the chart's bounds a walk sizes a face's
+        grid by), made once; None without a core that has it"""
+        found = self.__dict__.get("_core_mesh", False)
+        if found is False:
+            make = getattr(_native, "MeshTopology", None)
+            floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+            found = None if make is None else make([list(c) for c in self.corners], floats(self.sigma_lo),
+                                                   floats(self.sigma_hi), floats(self.chart.bend_norms()))
+            self._core_mesh = found
+        return found
 
     def level_lattice(self, M):
         """A coarse level's whole lattice (LevelLattice), of M cells across, made once"""
@@ -1592,16 +1608,87 @@ def face_grid(top, f, IR, JR, M, ref, reach, cap, scale=1.0):
     """The grid of face f's level points (M of the level's cells a mesh edge) within reach of the origin, found from one of them,
     (IR, JR), placed at ref: their offsets from it (gi, gj, floats, (a, b)) and places (a, b, 3), from ref along the
     face's patch, scale times the level's own units (the chart's grid_offsets()). Out to the face's sides, and no more
-    than cap steps either way. Also the steps it reaches and, for a triangle, rem = M - IR - JR (how far its long side
-    is, in steps of I + J; past 2^60, out of reach anyway). The parameters can be any size (Python ints); the offsets
-    are small."""
-    sigma = max(float(top.sigma_lo[f]), 1e-12 * float(top.sigma_hi[f]), 1e-300) * scale
+    than cap steps either way. Also the steps it reaches (the more of the two ways) and, for a triangle, rem = M - IR -
+    JR (how far its long side is, in steps of I + J; past 2^60, out of reach anyway). The parameters can be any size
+    (Python ints); the offsets are small.
+
+    As many steps each way as the face's Jacobian at (IR, JR) takes to reach that far (local_steps()), if none of the
+    grid's points where it stops short of the face's sides is within reach (it reached far enough); else as many as
+    the face's least stretch anywhere (sigma_lo) takes. A face stretches unevenly (Suzanne's by 6 times between its
+    least and its most, a tenth of them by 19 times), and sized by its least, a deep level's grid on tile_monkey was
+    263 x 263 points round the 1,400 cells it kept: most of its floor builds' time, and of its frames' lattices'."""
     # (A face some 1e154 units off overflows the distance: as far as the cap, its points then out of reach)
     with np.errstate(over="ignore"):
-        far = (float(np.linalg.norm(ref)) + reach) / sigma
+        distance = float(np.linalg.norm(ref)) + reach
+    sigma = max(float(top.sigma_lo[f]), 1e-12 * float(top.sigma_hi[f]), 1e-300) * scale
+    far = distance / sigma
     D = min(int(math.ceil(far)) + 1, cap) if math.isfinite(far) else cap
-    dI = np.arange(max(0, IR - D) - IR, min(M, IR + D) - IR + 1, dtype=np.float64)
-    dJ = np.arange(max(0, JR - D) - JR, min(M, JR + D) - JR + 1, dtype=np.float64)
+    if (min(M, IR + D) - max(0, IR - D) + 1) * (min(M, JR + D) - max(0, JR - D) + 1) > LOCAL_LEAST:
+        local = local_steps(top, f, IR, JR, M, distance / scale)
+        if local is not None and (local[0] < D or local[1] < D):
+            DI, DJ, step = min(local[0], D), min(local[1], D), local[2]
+            gi, gj, places, rem = _face_grid(top, f, IR, JR, M, ref, DI, DJ, scale)
+            if not _short_of(top, f, IR, JR, M, DI, DJ, gi, gj, places, rem, reach + step * scale):
+                return max(DI, DJ), gi, gj, places, rem
+    return (D, *_face_grid(top, f, IR, JR, M, ref, D, D, scale))
+
+
+# A face's grid is sized by its Jacobian where the walk comes in (local_steps()) only if it's more points than this by
+# its least stretch: a coarse level's few points cost less than the Jacobian
+LOCAL_LEAST = 256
+# ... and if the Jacobian changes by at most this share of its least stretch across the grid (the face's bend bound:
+# deep levels, their grids a speck of the face); and its reach is made this much wider, and a step more
+LOCAL_BEND = 0.1
+LOCAL_MARGIN = 1.25
+
+
+def local_steps(top, f, IR, JR, M, far):
+    """How many of a level's steps along I and along J (M cells across face f) a point far away (the level's units)
+    from the face's point (IR, JR) is at most, and a step's length there at most: the box round the ball's
+    preimage under the face's Jacobian there (its pseudo-inverse's rows' lengths), LOCAL_MARGIN wider and a step more.
+    None where the Jacobian may change across that box by more than LOCAL_BEND of its least stretch (the face's bend
+    bound, bend_norms(), times the box's half diagonal in the face's parameters) or is degenerate there."""
+    a, b = face_jacobian(top, f, quotient(IR, M), quotient(JR, M))
+    aa, ab, bb = float(a @ a), float(a @ b), float(b @ b)
+    det = aa * bb - ab * ab
+    stretch = stretches(a, b)
+    if not (det > 0.0 and math.isfinite(det)) or stretch is None:
+        return None
+    # (A level step moves the point by the Jacobian itself in the level's units: 1 / M of the face's parameter, the
+    # mesh's units times M)
+    least, most = stretch
+    steps_i = float(np.linalg.norm(bb * a - ab * b)) / det
+    steps_j = float(np.linalg.norm(aa * b - ab * a)) / det
+    with np.errstate(over="ignore"):
+        DI, DJ = far * steps_i * LOCAL_MARGIN + 1.0, far * steps_j * LOCAL_MARGIN + 1.0
+    if not (math.isfinite(DI) and math.isfinite(DJ)):
+        return None
+    change = float(top.chart.bend_norms()[f]) * math.hypot(DI, DJ) * (1 / M)
+    if not change <= LOCAL_BEND * least:
+        return None
+    return int(math.ceil(DI)), int(math.ceil(DJ)), most * (1.0 + LOCAL_BEND) * math.sqrt(2.0)
+
+
+def face_jacobian(top, f, u, v):
+    """Face f's Jacobian's columns at float (u, v): two 3-vectors"""
+    ju, jv = top.chart.jacobians(np.array([f]), np.array([u]), np.array([v]))
+    return np.asarray(ju, dtype=float).reshape(3), np.asarray(jv, dtype=float).reshape(3)
+
+
+def stretches(a, b):
+    """A Jacobian's least and most stretch (its singular values, columns a and b: how far a unit of a face's
+    parameters moves its point), or None where it's degenerate"""
+    aa, ab, bb = float(a @ a), float(a @ b), float(b @ b)
+    mean, gap = (aa + bb) / 2.0, math.hypot((aa - bb) / 2.0, ab)
+    if not (mean - gap > 0.0 and math.isfinite(mean + gap)):
+        return None
+    return math.sqrt(mean - gap), math.sqrt(mean + gap)
+
+
+def _face_grid(top, f, IR, JR, M, ref, DI, DJ, scale):
+    """face_grid()'s grid, DI and DJ steps either way, cut at the face's sides: (gi, gj, places, rem)"""
+    dI = np.arange(max(0, IR - DI) - IR, min(M, IR + DI) - IR + 1, dtype=np.float64)
+    dJ = np.arange(max(0, JR - DJ) - JR, min(M, JR + DJ) - JR + 1, dtype=np.float64)
     gi, gj = np.meshgrid(dI, dJ, indexing="ij")
     rem = min(M - IR - JR, 1 << 60)
     if top._sides[f] == 3 and not top.chart.flat_cells:
@@ -1613,7 +1700,19 @@ def face_grid(top, f, IR, JR, M, ref, reach, cap, scale=1.0):
         places[inside] = ref + scale * top.chart.grid_offsets(f, IR, JR, M, gi[inside], gj[inside])
     else:
         places = ref + scale * top.chart.grid_offsets(f, IR, JR, M, gi, gj)
-    return D, gi, gj, places, rem
+    return gi, gj, places, rem
+
+
+def _short_of(top, f, IR, JR, M, DI, DJ, gi, gj, places, rem, within):
+    """Whether any of a grid's points (DI and DJ steps either way from (IR, JR)) where it stops short of the face's
+    sides is within reach (within, map units): then the window goes on past it"""
+    with np.errstate(invalid="ignore"):
+        near = np.linalg.norm(places, axis=-1) <= within
+    if top._sides[f] == 3:
+        near &= gi + gj <= rem
+    rows = [near[0, :] if IR - DI > 0 else None, near[-1, :] if IR + DI < M else None,
+            near[:, 0] if JR - DJ > 0 else None, near[:, -1] if JR + DJ < M else None]
+    return any(row is not None and bool(row.any()) for row in rows)
 
 
 def face_cells(k, grid, offsets, rem):
@@ -1978,6 +2077,8 @@ class LocalLattice:
         self.M = M
         if is_whole(top, M):
             rank = self.from_level(top, center, radius)
+        elif self.from_core(top, center, radius):
+            return
         else:
             rank = self.by_faces(top, center, radius)
         # The edges between inner points, each once, the smaller key first
@@ -2029,6 +2130,34 @@ class LocalLattice:
         self.center_row = int(new[c])
         self.inner = np.linalg.norm(self.places, axis=1) <= r_in
         return whole.rank[rows]
+
+    def from_core(self, top, center, radius):
+        """by_faces() and the edges by the core (Rust: the whole walk, its keys, places, normals, slopes, neighbors
+        and edges, without Python's lock), its keys a CoreKeys: True if it did, False without a core that has it, on a
+        chart it hasn't (a flat one), or where it can't (a corner its chart leaves to the Python). The keys made one by
+        one in Python, a laid-out map's instanced frames spent most of their builds here."""
+        native = getattr(_native, "mesh_lattice_near", None)
+        chart = top.chart
+        core = chart.core() if native is not None and hasattr(chart, "_core_ask") else None
+        mesh = top.core_mesh() if core is not None else None
+        if mesh is None:
+            return False
+        M = self.M
+        try:
+            found = chart._core_ask(core, lambda: native(mesh, core, M, tuple(int(c) for c in center), float(radius)))
+        except ValueError:
+            return False
+        kinds, a, b, c, bases, places, normals, slopes, inner, neighbors, width, edges, center_row = found
+        whole = lambda x: np.frombuffer(x, dtype=np.int64)
+        self.keys = CoreKeys(np.frombuffer(kinds, dtype=np.int8), whole(a), whole(b), whole(c), bases)
+        self.places = np.frombuffer(places, dtype=np.float64).reshape(-1, 3)
+        self.normals = np.frombuffer(normals, dtype=np.float64).reshape(-1, 3)
+        self._slopes = np.frombuffer(slopes, dtype=np.float64)
+        self.inner = np.frombuffer(inner, dtype=np.uint8).astype(bool)
+        self.neighbors = np.frombuffer(neighbors, dtype=np.int64).reshape(-1, width)
+        self.edges = np.frombuffer(edges, dtype=np.int64).reshape(-1, 2)
+        self.center_row = center_row
+        return True
 
     def by_faces(self, top, center, radius):
         M = self.M
@@ -2121,6 +2250,27 @@ class LocalLattice:
         rank = np.empty(count, dtype=np.int64)
         rank[sorted(range(count), key=keys.__getitem__)] = np.arange(count)
         return rank
+
+
+class CoreKeys:
+    """A lattice's keys as the core gives them (LocalLattice.from_core()): kinds and a as arrays, b and c as offsets
+    (int64 arrays) from their face's or edge's least ones (bases: {(kind, a): (b, c)}, Python ints, a deep level's past
+    int64), each made the key tuple Topology.key() gives when asked for (a giant level's pieces ask for a handful of a
+    few thousand)"""
+
+    def __init__(self, kinds, a, b, c, bases):
+        self.kinds, self.a, self.b, self.c, self.bases = kinds, a, b, c, bases
+
+    def __len__(self):
+        return len(self.kinds)
+
+    def __getitem__(self, row):
+        kind, a = int(self.kinds[row]), int(self.a[row])
+        b, c = self.bases[(kind, a)]
+        return kind, a, b + int(self.b[row]), c + int(self.c[row])
+
+    def __iter__(self):
+        return (self[row] for row in range(len(self)))
 
 
 class MeshLocalPieces(parts.LaidOut):
@@ -2398,6 +2548,9 @@ def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, pl
 
     # How far a step of the face's parameters moves its point, at most, against at least (Topology.sigma_lo, sigma_hi)
     spread = sigma_hi / sigma_lo if sigma_lo > 0.0 else math.inf
+    # The same where the drone is (its Jacobian, widened by LOCAL_BEND): the cells its pieces are first laid out in
+    u0, v0 = below.cell_place(0)
+    stretch = face_stretch(top, f, float(u0), float(v0))
     for level in reversed(levels):
         M = world.across(level)
         window = windows[level]
@@ -2431,10 +2584,26 @@ def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, pl
         # The window a fair share of a cell (or the point below off its face's cells): every piece near the vertex
         # nearest it, placed in float64, against the camera
         center = top.key(f, *nearest_point(top._sides[f], u, v, M), M)
-        radius = int(math.ceil(min(1.5 + 1.25 * reach + 1.0, 64)))
-        pieces = MeshPieces(world, level, center, radius, settings, shape)
-        local, rounding = pieces.camera(camera)
-        rows, _distances, _tolerance = parts.window_rows(shape, pieces, local, rounding, pieces.scale(world.rho), window)
+        radius = laid_out(reach)
+        # Laid out first as far as the Jacobian where the drone is says the window reaches, and as far as the face's
+        # bounds say only if a piece in the window is by the edge of that: by the face's bounds, Suzanne's 25 times
+        # apart where the Jacobian's were 1.5, every giant level of a tile_monkey dive was laid out 20 cells round
+        # where 4 held its window, some 25 times the pieces (and a worker held up to half a second)
+        nearer = radius
+        if stretch is not None:
+            least, most = stretch
+            lo, hi = least * (1.0 - LOCAL_BEND), most * (1.0 + LOCAL_BEND)
+            nearer = laid_out(windows[level] * power(world.k, level - world.n) / (world.rho * lo)
+                              + max(reach_v, reach_e, shape.past) * hi / lo)
+        pieces, rows = None, None
+        if nearer < radius:
+            pieces = MeshPieces(world, level, center, nearer, settings, shape)
+            rows = pieces_in_window(pieces, camera, shape, world, window)
+            if reaches_edge(pieces, rows, nearer):
+                pieces = None
+        if pieces is None:
+            pieces = MeshPieces(world, level, center, radius, settings, shape)
+            rows = pieces_in_window(pieces, camera, shape, world, window)
         for row in rows:
             rows = pieces.piece_rows(int(row))
             keys = tuple(pieces.keys[r] for r in rows)
@@ -2456,6 +2625,37 @@ def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, pl
                              [stand[4] for stand in stands], windows[level], shape, settings,
                              parts.level_phase(level, phases), unit=Fraction(1, world.across(level)))
     return found
+
+
+def laid_out(reach):
+    """How many cells round a vertex a giant level's pieces are laid out in for a window and pieces reaching reach cells
+    (add_levels())"""
+    return int(math.ceil(min(1.5 + 1.25 * reach + 1.0, 64)))
+
+
+def face_stretch(top, f, u, v):
+    """Face f's least and most stretch at (u, v) (stretches()), or None where its Jacobian is degenerate"""
+    return stretches(*face_jacobian(top, f, u, v))
+
+
+def pieces_in_window(pieces, camera, shape, world, window):
+    """The rows of a level's pieces laid out round a vertex (MeshPieces) within window (map units) of the camera"""
+    local, rounding = pieces.camera(camera)
+    return parts.window_rows(shape, pieces, local, rounding, pieces.scale(world.rho), window)[0]
+
+
+def reaches_edge(pieces, rows, radius):
+    """Whether any of rows, pieces laid out round a vertex out to radius cells, is within a cell and a half of the edge
+    of what's laid out (its lattice's inner points, which pieces stand on): the window may go on past them"""
+    if not len(rows):
+        return False
+    lattice = pieces.local.lattice
+    inner = np.linalg.norm(lattice.places[lattice.inner], axis=1)
+    if not len(inner):
+        return True
+    edge = float(inner.max())
+    out = np.linalg.norm(pieces.places[rows], axis=1) + pieces.sizes[rows]
+    return bool(float(out.max()) > edge - 1.5 * edge / max(float(radius), 1.0))
 
 
 class MeshLattice:
