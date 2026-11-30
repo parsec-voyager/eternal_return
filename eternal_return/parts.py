@@ -1150,7 +1150,7 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     # thread, settle_exact()) stays instanced until they're written: sinking, the way a rising level waits for its
     # instances (built here, the window had it in the same tick)
     sinking = []
-    if exact_async(lattice, state) and wanted:
+    if exact_async(lattice, state, flying) and wanted:
         have = state.exact
         sinking = [k for k in range(first, boundary) if k not in have and drawn(lattice, k, first)
                    and any(o.get(LEVEL_KEY) == k and _built.get(o.name) is not None for o in objects)]
@@ -1408,7 +1408,7 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
             fade(level_obj, built, (camera - offset) / scale, settings)
     giant = [k for k in range(first, boundary) if drawn(lattice, k, first)] if wanted else []
     settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, window, giant, settings, shape, phases,
-                 placer, below, exact_from, exact_landed)
+                 placer, below, exact_from, exact_landed, flying)
 
 
 def _hide_level(level_obj, built):
@@ -1656,11 +1656,13 @@ EXACT_PRIORITY = -1e29
 EXACT_FAILURES = 3
 
 
-def exact_async(lattice, state):
-    """Whether the map's giant levels' windows are built on the worker thread (settle_exact()): once they've been
-    built in the tick once, if its lattice can (lattice.add_levels_job()) and its builds there haven't kept failing
-    (EXACT_FAILURES)"""
-    return (background.enabled and state.exact_built and state.exact_failures < EXACT_FAILURES
+def exact_async(lattice, state, flying=False):
+    """Whether the map's giant levels' windows are built on the worker thread (settle_exact()): in flight, or once
+    they've been built in the tick once (a flight's start draws them at once), if its lattice can
+    (lattice.add_levels_job()) and its builds there haven't kept failing (EXACT_FAILURES). A dive's first giant
+    levels, due some seconds in, were built in the tick: 70 to 80 ms, the flight's worst frame (a level handed over
+    stays instanced until they land, sinking)."""
+    return (background.enabled and (state.exact_built or flying) and state.exact_failures < EXACT_FAILURES
             and getattr(lattice, "add_levels_job", None) is not None)
 
 
@@ -1713,7 +1715,7 @@ def land_exact(lattice, obj, state):
 
 
 def settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, window, levels, settings, shape, phases,
-                 placer, below, exact_from, landed=()):
+                 placer, below, exact_from, landed=(), flying=False):
     """The giant levels' pieces, each level's in a window of its own (level_windows()) in an object of its own (with
     faces in it), built again when the camera's view (clip_end) will reach past it CLIMB_LEAD s from now (climbing, the
     view grows: view_growth(); no further than the view's reach while the level stays giant, its cells at least
@@ -1755,7 +1757,7 @@ def settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, windo
                 faces is not None and not max(built.window, SHELL_STEP * distance) <= schedule.OVERBUILT * window / scale):
             due.append(level)
     if due:
-        if exact_async(lattice, state):
+        if exact_async(lattice, state, flying):
             key = (exact_jobs_owner(obj), 0)
             if not background.pending(key):
                 windows, sizes = level_windows(lattice, world, due, window, state.motion.descent, below)
