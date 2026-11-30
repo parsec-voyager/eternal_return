@@ -306,14 +306,23 @@ def ray_cast_select(m, named=None):
     return click_center_of_viewport
 
 
-def make_operator(m, events, clock, snap, click_select=None, moved=None, out=None, snap_world=None):
+def make_operator(m, events, clock, snap, click_select=None, moved=None, out=None, snap_world=None, timing=False):
     """A plain class with ER_OT_Fly's methods (a registered operator can't be made outside an operator call),
     wrapped to log loops and wraps, and to measure their seams: the view rendered (by snap(), from the drone camera)
     just before and just after, at the same instant. moved(scale, before, after), if given, is told how each loop, wrap
-    and recenter moved the drone camera (scaling by scale, from world location before to after)."""
+    and recenter moved the drone camera (scaling by scale, from world location before to after). With timing, loops,
+    wraps and recenters are only logged: their seams aren't measured (nothing's rendered then anyway), so the tick does
+    only what a real flight's does (measuring them settled the maps and updated the view layer, 1 to 2 ms each time,
+    three times every tick: some 5 ms of a smooth map's 15 ms median tick, and 20 ms at a loop)."""
+    def camera_now():
+        if timing and hasattr(m, "get_camera_matrix"):
+            # (As the add-on reads it mid-tick, without updating the view layer)
+            return m.get_camera_matrix().translation.copy()
+        return m.drone_camera.matrix_world.translation.copy()
+
     def tell(scale, before, **exact):
         if moved:
-            moved(scale, before, m.drone_camera.matrix_world.translation.copy(), **exact)
+            moved(scale, before, camera_now(), **exact)
     raw_snap = snap
 
     def snap():
@@ -407,6 +416,47 @@ def make_operator(m, events, clock, snap, click_select=None, moved=None, out=Non
         return result
 
     Fly.loop_scale, Fly.wrap = loop_scale, wrap
+
+    if timing:
+        def loop_scale(self, loop_factor):
+            camera = camera_now()
+            endless_map = m.selected_obj if getattr(m, "endless", None) and m.endless.is_endless(m.selected_obj) else None
+            anchor = m.endless.get_anchor(endless_map) if endless_map else None
+            result = original_loop_scale(self, loop_factor)
+            tell(loop_factor, camera, anchor_before=anchor)
+            events.append((clock.t, "LOOP", f"x{loop_factor:g}, seam not measured (--timing)"))
+            return result
+
+        def wrap(self):
+            start = camera_now()
+            result = original_wrap(self)
+            jump = camera_now() - start
+            if jump.length > 0.0:
+                tell(1.0, start)
+            if jump.length > 10 * m.drone_camera.data.clip_start:
+                events.append((clock.t, "WRAP", f"by {tuple(round(c, 3) for c in jump)}, seam not measured (--timing)"))
+            return result
+
+        Fly.loop_scale, Fly.wrap = loop_scale, wrap
+        if hasattr(Fly, "recenter_endless"):
+            original_recenter = Fly.recenter_endless
+
+            def recenter_endless(self):
+                camera = camera_now()
+                steps = [m.endless.recenter_steps(obj, camera) for obj in self.endless_maps()]
+                held = anchors(self)
+                result = original_recenter(self)
+                step = next((s for s in steps if any(s)), None)
+                if step is not None:
+                    tell(1.0, camera, steps=step)
+                    events.append((clock.t, "WRAP", f"endless recenter by {steps} steps, seam not measured (--timing)"))
+                elif held and anchors(self) != held:
+                    tell(1.0, camera)
+                    events.append((clock.t, "WRAP", "anchor recenter, seam not measured (--timing)"))
+                return result
+
+            Fly.recenter_endless = recenter_endless
+        return Fly()
 
     # An endless map moves the drone back toward its origin and its anchor with it, a wrap of its own: its seam is
     # measured the same way, only when it happens, since snap() renders
@@ -938,7 +988,8 @@ def main():
     if args.seed is not None:
         random.seed(args.seed)
     started = time.perf_counter()
-    op = make_operator(m, events, clock, snap, plan.get("start", {}).get("click_select"), moved, out, snap_world)
+    op = make_operator(m, events, clock, snap, plan.get("start", {}).get("click_select"), moved, out, snap_world,
+                       timing=args.timing)
     # Real flights start wherever the timeline was left, not at the simulation's start frame, so a cleared simulation
     # has nothing to show for a moment
     scene.frame_set(int(plan.get("start_frame", 1000)))
