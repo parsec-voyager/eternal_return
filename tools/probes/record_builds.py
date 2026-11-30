@@ -6,7 +6,8 @@ A build sent to a process is already plain data: background.py pickles the funct
 objects every build shares (a surface's Topology) named by key and sent once. That's what's saved, in RECORD_OUT (or
 ./recorded_builds):
 
-    shared_<key>.pickle          (key, module, class, shared_data()): one for each shared object a saved call names
+    shared_<key>.pickle          (key, module, class, shared_data()): one for each shared object a saved call names,
+                                 and each one those name
     <function>_<n>.pickle        {"function", "call": the pickled (function, args), "keys", "answer": the pickled
                                  result, "seconds": how long the process took}
 
@@ -63,19 +64,10 @@ def setup(m):
             return real(self, function, args)
         data, keys = background.dumps((function, args))
         for key in sorted(keys):
-            with LOCK:
-                new = key not in SHARED
-                SHARED.add(key)
-            if new:
-                obj = background._shared[key]
-                with open(os.path.join(OUT, f"shared_{key}.pickle"), "wb") as f:
-                    pickle.dump((key, type(obj).__module__.rpartition(".")[2], type(obj).__qualname__,
-                                 obj.shared_data()), f, pickle.HIGHEST_PROTOCOL)
+            save_shared(key)
         # The same steps as _Process.call(), with the answer kept as it came
-        for key in sorted(keys - self.sent):
-            obj = background._shared[key]
-            self.connection.send(("define", key, type(obj).__module__, type(obj).__qualname__, obj.shared_data()))
-            self.sent.add(key)
+        for key in sorted(keys):
+            self.define(key)
         start = time.perf_counter()
         self.connection.send(("call", data))
         kind, payload = self.connection.recv()
@@ -86,6 +78,20 @@ def setup(m):
             pickle.dump({"function": name, "call": data, "keys": sorted(keys), "answer": payload,
                          "seconds": seconds}, f, pickle.HIGHEST_PROTOCOL)
         return background.loads(payload)
+
+    def save_shared(key):
+        """A shared object a saved call names, kept (shared_<key>.pickle): after those its own data names"""
+        with LOCK:
+            new = key not in SHARED
+            SHARED.add(key)
+        if not new:
+            return
+        obj = background._shared[key]
+        for inner in sorted(background.dumps(obj.shared_data())[1] - {key}):
+            save_shared(inner)
+        with open(os.path.join(OUT, f"shared_{key}.pickle"), "wb") as f:
+            pickle.dump((key, type(obj).__module__.rpartition(".")[2], type(obj).__qualname__, obj.shared_data()), f,
+                        pickle.HIGHEST_PROTOCOL)
 
     real = process.call
     process.call = call

@@ -501,15 +501,26 @@ class _Process:
 
     def call(self, function, args):
         data, keys = dumps((function, args))
-        for key in sorted(keys - self.sent):
-            obj = _shared[key]
-            self.connection.send(("define", key, type(obj).__module__, type(obj).__qualname__, obj.shared_data()))
-            self.sent.add(key)
+        for key in sorted(keys):
+            self.define(key)
         self.connection.send(("call", data))
         kind, payload = self.connection.recv()
         if kind == "error":
             raise BuildFailed(f"in a build process:\n{payload}")
         return loads(payload)
+
+    def define(self, key):
+        """The shared object of key sent, if the process hasn't it yet: after those its own data names (a floor's Faces
+        names its Topology, which a build's arguments may not; sent without it, the Faces failed to be read there, and
+        the process died with it, tools/checks/shared_objects.py)"""
+        if key in self.sent:
+            return
+        obj = _shared[key]
+        data, inner = dumps(obj.shared_data())
+        for name in sorted(inner - {key}):
+            self.define(name)
+        self.connection.send(("define", key, type(obj).__module__, type(obj).__qualname__, data))
+        self.sent.add(key)
 
     def close(self):
         try:

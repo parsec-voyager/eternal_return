@@ -9,8 +9,10 @@ it connects back, makes the add-on's modules importable by the same names as in 
 __init__, which registers with Blender: no bpy here, and no build needs it), and then serves messages until the
 connection closes (Blender quit, or the worker let it go), or until Blender is gone (leave_with()):
 
-- ("define", key, module, class, data): an object every build shares (a surface's Topology), made here once from data
-  (its class's from_shared()) and kept by key: builds refer to it by key, not by a copy (background.dumps()).
+- ("define", key, module, class, pickled data): an object every build shares (a surface's Topology), made here once
+  from its data (its class's from_shared()) and kept by key: builds refer to it by key, not by a copy
+  (background.dumps()). Its data pickled the same way, naming by key the shared objects it holds (a floor's Faces, its
+  Topology), each sent before it.
 - ("call", pickled (function, args)): function(*args), answered ("ok", pickled result) or ("error", its traceback).
 """
 
@@ -75,7 +77,7 @@ def main():
         if message[0] == "define":
             _kind, shared_key, module_name, class_name, data = message
             cls = getattr(importlib.import_module(module_name), class_name)
-            background.share(cls.from_shared(data), shared_key)
+            background.share(cls.from_shared(background.loads(data)), shared_key)
         elif message[0] == "call":
             try:
                 function, args = background.loads(message[1])
