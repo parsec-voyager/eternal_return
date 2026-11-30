@@ -20,7 +20,8 @@ if [[ $1 == --compare ]]; then
 fi
 repo=${1:A}; out=${2:A}; shift 2
 mkdir -p $out
-caffeinate -i -w $$ &       # awake for as long as this runs (see keeping_up.sh)
+caffeinate -i -w $$ &!      # awake for as long as this runs (see keeping_up.sh); &! so it's no job: not counted
+                            # among the flights, and not waited for by the wait below (it waits for this shell)
 fly() {
     name=$1; map=$HOME/blender_tests/$2; plan=${3/#\~/$HOME}
     $repo/tools/guard.sh 6000 $BLENDER -b $map --python $repo/tools/flight_sim.py -- $plan --out $out/$name \
