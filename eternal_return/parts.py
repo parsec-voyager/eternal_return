@@ -1579,6 +1579,12 @@ def core_faces(shape, settings, level, phase, kinds, counts, points, normals, st
     corners, sizes, index, _piece = tiling._native.giant_pieces(
         shape.native(), row(kinds, np.int64), row(counts, np.int64), row(points), row(normals), row(stretch),
         row(scales), float(window), **camera)
+    return faces_of_core(level, settings, phase, corners, sizes, index)
+
+
+def faces_of_core(level, settings, phase, corners, sizes, index):
+    """The core's giant pieces' faces (corners, sizes and each one's piece of the shape: bytearrays) as one ExactFaces,
+    or None if there are none"""
     sizes = np.frombuffer(sizes, dtype=np.int64)
     if not len(sizes):
         return None

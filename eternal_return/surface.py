@@ -2684,6 +2684,10 @@ def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, pl
     # Each level's pieces worked out together, in the order they were found
     for level, pieces in done.items():
         background.give_way()
+        faces = core_giant_level(world, level, pieces, camera, windows[level], shape, settings, phases)
+        if faces is not None:
+            found += faces
+            continue
         known = Known(world.topology, world.across(level))
         stands = [piece_stand(world, level, kind, keys, camera_point, shape, known) for kind, keys in pieces]
         kinds = [kind for kind, _keys in pieces]
@@ -2695,6 +2699,34 @@ def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, pl
                              [stand[4] for stand in stands], windows[level], shape, settings,
                              parts.level_phase(level, phases), unit=Fraction(1, world.across(level)))
     return found
+
+
+def core_giant_level(world, level, pieces, camera, window, shape, settings, phases):
+    """A giant level's pieces (each one's kind and keys, add_levels()'s) worked out and cut to the window by the core
+    (Rust: giant.rs, what each stands on as piece_stand() works it out, then the pieces, without Python's lock: the
+    stands in Fractions were some three fifths of a giant window's build), as giant_faces() gives them; None without a
+    core that has it"""
+    native = getattr(_native, "giant_level", None)
+    top = world.topology
+    if native is None or shape.native() is None:
+        return None
+    mesh, handle = top.core_mesh(), world.core()
+    if mesh is None or handle is None:
+        return None
+    asked = (shape.native(), world.across(level), np.array([kind for kind, _keys in pieces], dtype=np.int64),
+             [key for _kind, keys in pieces for key in keys],
+             np.array([len(keys) for _kind, keys in pieces], dtype=np.int64),
+             tuple((np.asarray(camera, dtype=float) / world.rho).tolist()),
+             (float(shape.heights[0]), float(shape.floor[0]), float(shape.plan[0])), float(window))
+    if top.chart.flat_cells:
+        corners, sizes, index, _row = native(mesh, handle, None, *asked)
+    else:
+        core = top.chart.core()
+        if core is None:
+            return None
+        corners, sizes, index, _row = top.chart._core_ask(core, lambda: native(mesh, handle, core, *asked))
+    faces = parts.faces_of_core(level, settings, parts.level_phase(level, phases), corners, sizes, index)
+    return [] if faces is None else [faces]
 
 
 def laid_out(reach):
