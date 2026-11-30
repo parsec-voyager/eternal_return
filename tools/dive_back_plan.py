@@ -3,7 +3,8 @@ this .blend flown in, then flown backward away from its floor at full throttle. 
 the chart's) near the file's drone camera, inside a face away from its corners, is the target, with a line in at the
 mode's angle (or steeper) that keeps off the surface; the drone starts 15% of the map's size out along it (on an
 endless plane, as far as the file's camera is) and flies in (throttle 0.5) until DIVE seconds, then goes full throttle
-backward until DIVE + BACK. How it flies in (the pilot's ways: fast and low over the surface, turning, more than
+backward until DIVE + BACK, or until the climb tops out (the map at its own size: the flight ends there, "end_at_top";
+flown on, it ran into the mesh's far side and plunged some 30 loops a second). How it flies in (the pilot's ways: fast and low over the surface, turning, more than
 straight down):
 
 - dive: at 50 degrees, tracked (a perfect pilot holding the line at the target)
@@ -152,7 +153,7 @@ if mode == "turns":
     sticks.sort(key=lambda s: s["t"])
 plan = {"start": {"location": [round(float(x), 4) for x in start], "look_at": [round(float(x), 4) for x in target],
                   "click_select": obj.name, "track": True},
-        "duration": dive + back, "sticks": sticks}
+        "duration": dive + back, "end_at_top": dive + 0.5, "sticks": sticks}
 with open(path, "w") as f:
     json.dump(plan, f)
 print(f"dive_back_plan: {obj.name}, {mode} at {degrees:.0f} degrees, in {dive} s then back {back} s -> {path}")

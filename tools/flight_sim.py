@@ -52,6 +52,9 @@ The plan is JSON:
   "other_settings": {"record_camera": true, "record_obj": "RecCam"},   scene.flight_options, e.g. to record
   "object_properties": {"Habitat": {"spin_rpm": 0.0}},   custom properties to set on objects first
   "duration": 10.0,
+  "end_at_top": 18.5,                 optional: from this time on, the flight ends once the selected map is at its own
+                                      size, nothing coarser to climb into (a full-throttle backward climb past that
+                                      flew on into the far side of the mesh, 30 loops a second down)
   "start_frame": 1000,                optional; real flights start wherever the timeline was left (default 1000)
   "continue": true,                   optional: on the core, go on from the drone's state in the file (position,
                                       orientation, velocity), as real flights do, instead of starting at rest
@@ -304,6 +307,13 @@ def ray_cast_select(m, named=None):
             start, remaining = start + direction * step, remaining - step
 
     return click_center_of_viewport
+
+
+def at_top(m):
+    """Whether the selected object is a sphere or surface map at its own size, with nothing coarser to climb into"""
+    obj = getattr(m, "selected_obj", None)
+    anchored = m.anchored_map(obj) if obj is not None and hasattr(m, "anchored_map") else None
+    return bool(anchored is not None and hasattr(anchored, "at_top") and anchored.at_top(obj))
 
 
 def make_operator(m, events, clock, snap, click_select=None, moved=None, out=None, snap_world=None, timing=False):
@@ -1013,6 +1023,7 @@ def main():
 
     fps = scene.render.fps / scene.render.fps_base
     duration = float(plan.get("duration", 5.0))
+    end_at_top = plan.get("end_at_top")
     next_tick, next_frame, frame_count = 0.0, 1.0 / fps, 0
     rows, changes, previous_image, previous_world, map_changes = [], [], None, None, {}
     last_offset, last_selected, last_enclosed = tuple(scene.drone_rig.world_offset), "", False
@@ -1102,6 +1113,10 @@ def main():
         for probe in probes:
             if hasattr(probe, "frame"):
                 probe.frame(clock.t, frame_count, m, scene)
+        if end_at_top is not None and clock.t >= end_at_top and at_top(m):
+            events.append((clock.t, "END", "the climb topped out: the map is at its own size"))
+            duration = clock.t
+            break
         # The add-on moves the Drone object onto the simulated drone once it's drifted RECENTER_DISTANCE from it, and
         # the simulation subtracts the same offset, so the camera shouldn't move
         physics = m.physics
