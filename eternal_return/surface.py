@@ -955,8 +955,9 @@ class World:
         self.N = self.k ** self.n
         self.face, self.U, self.V = topology.params(self.A, self.N)[0]
         self._point = None
-        # (A loop makes the world again in place, __init__ on it: its core's anchor goes with the old one)
+        # (A loop makes the world again in place, __init__ on it: its core's anchor and text go with the old one)
         self._core = False
+        self._text = None
 
     def __getstate__(self):
         # Sent to a build process (background.py) without what a substitution map's frames hang on it, the map's
@@ -974,7 +975,11 @@ class World:
         return self.k ** level
 
     def text(self):
-        return " ".join([str(self.n)] + [format(c, "x") for c in self.A])
+        """n and A as text (what the map keeps: save()), made once: asked some 70 times a tick, by every engine to see
+        whether what it built was for this world"""
+        if self._text is None:
+            self._text = " ".join([str(self.n)] + [format(c, "x") for c in self.A])
+        return self._text
 
     @staticmethod
     def from_text(text, rho, topology, k):
@@ -1408,11 +1413,22 @@ def below_of(obj, world, p):
     text = world.text()
     kept = _below.setdefault(obj.name, [])
     # The same point to within the camera's own float32 rounding: scaled about itself, or taken along with its map,
-    # the camera comes back a step or two off, and each of those was another point below, 2.6 a tick
-    near = BELOW_SAME * float(np.abs(p).max())
-    for cached in kept:
-        if cached[0] == text and float(np.abs(cached[1] - p).max()) <= near:
-            return cached[2]
+    # the camera comes back a step or two off, and each of those was another point below, 2.6 a tick. In plain floats
+    # (asked some 15 times a tick, numpy's arrays of three made each look a twentieth of a millisecond); a point past a
+    # float's range in numpy's, whose max keeps a NaN.
+    x, y, z = point = (float(p[0]), float(p[1]), float(p[2]))
+    finite = math.isfinite(x) and math.isfinite(y) and math.isfinite(z)
+    if finite:
+        near = BELOW_SAME * max(abs(x), abs(y), abs(z))
+        for cached in kept:
+            a = cached[3]
+            if cached[0] == text and a is not None and max(abs(a[0] - x), abs(a[1] - y), abs(a[2] - z)) <= near:
+                return cached[2]
+    else:
+        near = BELOW_SAME * float(np.abs(p).max())
+        for cached in kept:
+            if cached[0] == text and float(np.abs(cached[1] - p).max()) <= near:
+                return cached[2]
     below = Below(world, p)
     # Over a saddle, a corner with more than 360 degrees of faces round it (the Darb and Penrose tori's inner special
     # points, 432), the faces fold up and down round the corner, and a point above it is nearer a face folded up than
@@ -1430,7 +1446,7 @@ def below_of(obj, world, p):
             stay = last.stay(world, p)
             if abs(stay.height) <= abs(below.height) * (1.0 + BELOW_STICK):
                 below = stay
-    kept.insert(0, (text, p.copy(), below))
+    kept.insert(0, (text, p.copy(), below, point if finite else None))
     del kept[BELOW_KEPT:]
     return below
 
@@ -1630,16 +1646,26 @@ FLOOR_SPLIT_TILE = 0.5
 
 
 def floor_object(obj):
-    """The map's floor's object, made the first time: a plain mesh, a child of the map's object (parts.map_child())"""
+    """The map's floor's object, made the first time: a plain mesh, a child of the map's object (parts.map_child()).
+    Kept once found (asked five times a tick, and a map's children are found by going through every object in the
+    file), while it's still there and still the map's floor."""
+    found = _floor_objects.get(obj.name)
+    try:
+        if found is not None and found.parent == obj and found.get(FLOOR_KEY) == obj.name:
+            return found
+    except ReferenceError:
+        pass
     found = next((o for o in obj.children if o.get(FLOOR_KEY) == obj.name), None)
-    if found is not None:
-        parts.no_shadow(found)
-        return found
-    floor_obj = parts.map_child(obj, f"{obj.name}.floor", FLOOR_KEY)
-    floor_obj.data.materials.append(parts.parts_material())
+    if found is None:
+        found = parts.map_child(obj, f"{obj.name}.floor", FLOOR_KEY)
+        found.data.materials.append(parts.parts_material())
     # Built again as the drone flies, like the parts: no shadow (parts.no_shadow())
-    parts.no_shadow(floor_obj)
-    return floor_obj
+    parts.no_shadow(found)
+    _floor_objects[obj.name] = found
+    return found
+
+
+_floor_objects = {}   # map object name -> its floor's object (floor_object())
 
 
 def transform(world, text, built):
@@ -2897,6 +2923,7 @@ def lattice_of(obj):
 def forget(_dummy=None):
     """After loading a file: another file's floors, worlds and meshes don't apply"""
     _floors.clear()
+    _floor_objects.clear()
     _worlds.clear()
     _below.clear()
     _topologies.clear()
