@@ -2792,9 +2792,8 @@ def built_level(world, faces, level, motifs, coarse, foot, center, reach, camera
     # Bars far bigger than their distance from the camera (a coarse level's band holding the view) cut smaller near it
     # (tiling.split_near(): their depth there would be off by as much as the levels are apart), once the cover's known
     if len(sizes):
-        points, counts, rows = tiling.split_near(*tiling.polygons_of(corners, sizes),
-                                                 camera if camera is not None else foot, SPLIT_TILE * height)
-        corners, sizes = tiling.corners_of(points, counts)
+        corners, sizes, rows = tiling.split_near_flat(corners, sizes, camera if camera is not None else foot,
+                                                      SPLIT_TILE * height)
         edges = np.asarray(edges)[rows]
     record = Drawn(level.world_text, world.n, center.copy(), window, 1.0, cover, edges, coarse,
                    np.array(camera, dtype=float) if near else None, cut_for if split else None,

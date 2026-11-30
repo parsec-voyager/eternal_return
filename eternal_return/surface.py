@@ -2031,9 +2031,8 @@ def floor_job(world, camera, below, window, settings_cells):
     # Cells far bigger than their distance from the camera cut smaller near it (tiling.split_near(): a cell a
     # quarter of the window across had its depth by the camera off by as much as the levels over it are apart)
     if len(sizes):
-        points, counts, rows = tiling.split_near(*tiling.polygons_of(corners, sizes), np.zeros(3),
-                                                 FLOOR_SPLIT_TILE * abs(below.height) * world.rho)
-        corners, sizes = tiling.corners_of(points, counts)
+        corners, sizes, rows = tiling.split_near_flat(corners, sizes, np.zeros(3),
+                                                      FLOOR_SPLIT_TILE * abs(below.height) * world.rho)
         colors = np.asarray(colors)[rows]
     height = abs(below.height) * world.rho if split else None
     return (FloorBuilt(world.text(), world.n, np.array(camera, dtype=float), window, level, height), corners, sizes,

@@ -1,8 +1,8 @@
 """Polygon and mesh helpers the surface engine's floors and levels (surface.py, surface_substitution.py, motif.py) and
 the 3D parts (parts.py) share: convex polygons cut by half planes (clip_half_planes()), polygons kept as padded corner
 arrays (polygons_of(), corners_of(), take_corners()), huge polygons cut near the camera for depth precision
-(split_near()), a piece extruded into a solid (solid_faces()), and a mesh written straight into Blender's attribute
-arrays (write_mesh()).
+(split_near(), split_near_flat()), a piece extruded into a solid (solid_faces()), and a mesh written straight into
+Blender's attribute arrays (write_mesh()).
 """
 
 import numpy as np
@@ -85,6 +85,25 @@ def split_near(points, counts, middle, tile, ratio=SPLIT_RATIO):
                                             tuple(float(m) for m in middle), float(tile), float(ratio))
     return (np.frombuffer(pieces, dtype=np.float64).reshape(-1, width, d),
             np.frombuffer(piece_counts, dtype=np.int64), np.frombuffer(rows, dtype=np.int64))
+
+
+def split_near_flat(corners, sizes, middle, tile, ratio=SPLIT_RATIO):
+    """split_near() of polygons given as their corners in a row (m, d) and how many each has, answered the same way:
+    (corners, sizes, rows: the polygon each piece is of). By the core when it has it (Rust, on the flat arrays as they
+    are: padding them for split_near() and taking it off again was a quarter of a floor build), else as polygons_of(),
+    split_near() and corners_of()."""
+    cut = getattr(_native, "split_near_flat", None)
+    corners, sizes = np.asarray(corners), np.asarray(sizes)
+    if cut is None or corners.ndim != 2 or corners.shape[1] < 3:
+        points, counts, rows = split_near(*polygons_of(corners, sizes), middle, tile, ratio)
+        corners, counts = corners_of(points, counts)
+        return corners, counts, rows
+    d = corners.shape[1]
+    pieces, piece_sizes, rows = cut(np.ascontiguousarray(corners, dtype=np.float64),
+                                    np.ascontiguousarray(sizes, dtype=np.int64), d, tuple(float(m) for m in middle),
+                                    float(tile), float(ratio))
+    return (np.frombuffer(pieces, dtype=np.float64).reshape(-1, d), np.frombuffer(piece_sizes, dtype=np.int64),
+            np.frombuffer(rows, dtype=np.int64))
 
 
 def split_near_here(points, counts, middle, tile, ratio=SPLIT_RATIO):
