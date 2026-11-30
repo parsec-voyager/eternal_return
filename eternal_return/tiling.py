@@ -212,6 +212,30 @@ def solid_faces(polygon, axes="xy", low=0.0, high=1.0, open_faces=()):
     return np.concatenate(corners), np.concatenate(sizes).astype(np.int64)
 
 
+def written_faces(sizes, count, fan):
+    """write_mesh()'s faces without the core's face_topology(): (corner_vert, face_starts), each polygon its own
+    corners in a row, or with fan, one of five corners or more in (sizes - 1) // 2 pieces fanned from its first corner;
+    their edges Blender works out itself"""
+    starts = np.cumsum(sizes) - sizes
+    if not fan:
+        return np.arange(count, dtype=np.int32), starts
+    # Polygon f in (sizes - 1) // 2 pieces: piece j has its corners 0, 2j + 1, 2j + 2 and, unless that's past its
+    # last, 2j + 3
+    pieces = (sizes - 1) // 2
+    polygon = np.repeat(np.arange(len(sizes)), pieces)
+    j = np.arange(len(polygon)) - np.repeat(np.cumsum(pieces) - pieces, pieces)
+    first = starts[polygon]
+    four = 2 * j + 3 < sizes[polygon]
+    piece_sizes = np.where(four, 4, 3)
+    face_starts = np.cumsum(piece_sizes) - piece_sizes
+    corner_vert = np.empty(int(piece_sizes.sum()), dtype=np.int32)
+    corner_vert[face_starts] = first
+    corner_vert[face_starts + 1] = first + 2 * j + 1
+    corner_vert[face_starts + 2] = first + 2 * j + 2
+    corner_vert[face_starts[four] + 3] = (first + 2 * j + 3)[four]
+    return corner_vert, face_starts
+
+
 def write_mesh(obj, corners, sizes, colors, normals=None, convex=False):
     """obj's mesh as faces, each with its own corners (a face's in a row), colored per face by "Col", which Solid mode
     shows, with normals as Blender's free custom normals if given.
@@ -230,38 +254,40 @@ def write_mesh(obj, corners, sizes, colors, normals=None, convex=False):
       triangles by a general method (for any outline), ten times the work of a quadrilateral's. Only for polygons
       known to be convex, and flat.
     - "Col" is a color per vertex (a face's corners are its own vertices), so the colors don't depend on how the
-      faces are cut: a caller's array of one value per corner still fits ("Col", or its own attributes on points)."""
+      faces are cut: a caller's array of one value per corner still fits ("Col", or its own attributes on points).
+    - The edges are given (the core's face_topology(), with the corners' order and the fan): a mesh written with faces
+      and no edges has Mesh.update() work them out, more than half of a floor level's write (4.6 ms of 8.3 for one of
+      330,000 corners)."""
     if obj is None or obj.type != 'MESH':
         return
     mesh = obj.data
     count = len(corners)
-    sizes = np.asarray(sizes, dtype=np.int64)
-    starts = np.cumsum(sizes) - sizes
-    corner_vert = np.arange(count, dtype=np.int32)
-    face_starts = starts
-    if convex and normals is None and len(sizes) and int(sizes.max()) > 4:
-        # Polygon f in (sizes - 1) // 2 pieces: piece j has its corners 0, 2j + 1, 2j + 2 and, unless that's past its
-        # last, 2j + 3
-        pieces = (sizes - 1) // 2
-        polygon = np.repeat(np.arange(len(sizes)), pieces)
-        j = np.arange(len(polygon)) - np.repeat(np.cumsum(pieces) - pieces, pieces)
-        first = starts[polygon]
-        four = 2 * j + 3 < sizes[polygon]
-        piece_sizes = np.where(four, 4, 3)
-        face_starts = np.cumsum(piece_sizes) - piece_sizes
-        corner_vert = np.empty(int(piece_sizes.sum()), dtype=np.int32)
-        corner_vert[face_starts] = first
-        corner_vert[face_starts + 1] = first + 2 * j + 1
-        corner_vert[face_starts + 2] = first + 2 * j + 2
-        corner_vert[face_starts[four] + 3] = (first + 2 * j + 3)[four]
+    sizes = np.ascontiguousarray(sizes, dtype=np.int64)
+    fan = bool(convex and normals is None and len(sizes) and int(sizes.max()) > 4)
+    native = getattr(_native, "face_topology", None)
+    edges = None
+    if native is not None and count:
+        try:
+            corner_vert, face_starts, edges, corner_edge = (np.frombuffer(found, dtype=np.int32)
+                                                            for found in native(sizes, fan))
+        except ValueError:
+            # (A face of fewer than three corners: written as it is, Blender's way)
+            pass
+    if edges is None:
+        corner_vert, face_starts = written_faces(sizes, count, fan)
     mesh.clear_geometry()
     mesh.vertices.add(count)
     mesh.loops.add(len(corner_vert))
     mesh.polygons.add(len(face_starts))
+    if edges is not None:
+        mesh.edges.add(len(edges) // 2)
     if count:
         mesh.attributes["position"].data.foreach_set("vector", np.asarray(corners, dtype=np.float32).ravel())
         mesh.attributes[".corner_vert"].data.foreach_set("value", corner_vert)
-    mesh.polygons.foreach_set("loop_start", face_starts.astype(np.int32))
+        if edges is not None:
+            mesh.attributes[".edge_verts"].data.foreach_set("value", edges)
+            mesh.attributes[".corner_edge"].data.foreach_set("value", corner_edge)
+    mesh.polygons.foreach_set("loop_start", np.asarray(face_starts, dtype=np.int32))
     attribute = mesh.color_attributes.get("Col") or mesh.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
     if count:
         colors = np.repeat(np.asarray(colors, dtype=np.float32).reshape(-1, 4), sizes, axis=0)
