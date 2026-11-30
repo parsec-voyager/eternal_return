@@ -981,6 +981,7 @@ def forget():
     _states.clear()
     _faces.clear()
     _motifs.clear()
+    _colors.clear()
     from . import surface_cells
     surface_cells.forget()
     schedule.forget()
@@ -2189,24 +2190,47 @@ def level_object(obj, st, d):
     return level_obj
 
 
+# A map's color settings are taken as read for this long (s): a level's colors are asked for each time it's written or
+# faded a step, some fifty times a second, and reading the settings each time (Blender's properties, the palette's
+# colors one by one) was more than the rest of it; a color changed in the panel shows this much later at most
+COLORS_READ = 0.5
+_colors = {}         # map's name -> (when read, floor color, outline color, outline share, palette, paints)
+
+
+def colors_of(obj):
+    """The map's color settings as last read (COLORS_READ): (floor color, outline color, outline share, palette (n, 4),
+    paints: [each paint's colors, or None for the palette's], one a motif paint)"""
+    now = time.perf_counter()
+    found = _colors.get(obj.name)
+    if found is None or now - found[0] > COLORS_READ:
+        floor_color = np.array(list(surface.setting(obj, "floor_color")), dtype=float)
+        outline = setting(obj, "outline_color")
+        outline = np.array(list(outline), dtype=float) if outline is not None else floor_color
+        palette = np.array([list(c) for c in setting(obj, "palette")], dtype=float)
+        paints = setting(obj, "paints")
+        by_paint = None
+        if paints:
+            by_paint = [None if paints.get(name) is None else np.array([list(c) for c in paints.get(name)], dtype=float)
+                        for name in motif_of(obj).paint_names]
+        found = _colors[obj.name] = (now, floor_color, outline, 2.0 * float(setting(obj, "outline")), palette,
+                                     by_paint)
+    return found[1:]
+
+
 def level_color(obj, d, shown):
-    palette = np.array([list(c) for c in setting(obj, "palette")], dtype=float)
-    color = palette[d % len(palette)]
-    floor_color = np.array(list(surface.setting(obj, "floor_color")), dtype=float)
-    return floor_color + (color - floor_color) * shown
+    floor_color, _outline, _share, palette, _paints = colors_of(obj)
+    return floor_color + (palette[d % len(palette)] - floor_color) * shown
 
 
 def outline_color(obj):
-    color = setting(obj, "outline_color")
-    return np.array(list(color if color is not None else surface.setting(obj, "floor_color")), dtype=float)
+    return colors_of(obj)[1]
 
 
 def face_colors(obj, d, shown, codes):
     """Each face's linear RGBA by its code (level_bars()): its paint's color (the level's), the outline color, or
     their mean as a bar shows them (each strip outline of the width), all faded in alike"""
-    floor_color = np.array(list(surface.setting(obj, "floor_color")), dtype=float)
-    edge = floor_color + (outline_color(obj) - floor_color) * shown
-    share = 2.0 * float(setting(obj, "outline"))
+    floor_color, outline, share, _palette, _paints = colors_of(obj)
+    edge = floor_color + (outline - floor_color) * shown
     table = []
     for color in paint_colors(obj, d, shown):
         table += [color, edge, color + (edge - color) * share]
@@ -2216,19 +2240,11 @@ def face_colors(obj, d, shown, codes):
 def paint_colors(obj, d, shown):
     """Level d's color for each of the map's motif's paints (the "paints" setting by name, the palette's otherwise),
     faded in by shown"""
-    paints = setting(obj, "paints")
+    floor_color, _outline, _share, palette, paints = colors_of(obj)
     if not paints:
         return [level_color(obj, d, shown)]
-    floor_color = np.array(list(surface.setting(obj, "floor_color")), dtype=float)
-    out = []
-    for name in motif_of(obj).paint_names:
-        colors = paints.get(name)
-        if colors is None:
-            out.append(level_color(obj, d, shown))
-            continue
-        color = np.array(list(colors[d % len(colors)]), dtype=float)
-        out.append(floor_color + (color - floor_color) * shown)
-    return out
+    return [level_color(obj, d, shown) if colors is None else floor_color + (colors[d % len(colors)] - floor_color) * shown
+            for colors in paints]
 
 
 def giant_tint(obj, world, faces, below, st, top, foot, sight):
