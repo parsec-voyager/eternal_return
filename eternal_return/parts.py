@@ -636,10 +636,18 @@ def map_child(obj, name, key):
 
 def pool(obj):
     """The map's level objects, made the first time: children of the map's object (map_child()), points instanced by
-    the node group, unselectable"""
+    the node group, unselectable. Kept once found (asked every tick, and a map's children are found by going through
+    every object in the file) while they're all still the map's and as many as wanted."""
     settings = obj[PROPERTY]
     wanted = int(setting(settings, "count"))
-    objects = sorted((o for o in obj.children if o.get(OWNER_KEY) == obj.name), key=lambda o: o.name)
+    kept = _pools.get(obj.name)
+    try:
+        if kept is not None and len(kept) >= wanted and all(o.parent == obj for o in kept):
+            return kept
+    except ReferenceError:
+        pass
+    objects = _pools[obj.name] = sorted((o for o in obj.children if o.get(OWNER_KEY) == obj.name),
+                                        key=lambda o: o.name)
     group = node_group()
     # A file saved with an older node group (made again in node_group(), which leaves its modifiers without one)
     for level_obj in objects:
@@ -729,6 +737,8 @@ def piece_distances(shape, frames, places, sizes, kinds, camera):
 
 
 _built = {}          # level object name -> Built
+_pools = {}          # map object name -> its level objects (pool())
+_exact_objects = {}  # map object name -> its giant levels' objects by name (exact_objects())
 
 
 def window_rows(shape, pieces, local, rounding, scale, window):
@@ -1146,14 +1156,17 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
         rising.append(boundary - 1 - len(rising))
     # A level with no parts (drawn()) has nothing to build before it's handed over
     rising = [k for k in rising if drawn(lattice, k, first)]
+    # The levels with parts from the first: every one of every (drawn()). (Tried one by one, the Penrose plane's
+    # thousand levels between its first and the boundary were some 1,500 calls a tick.)
+    every = level_step(lattice)
     # Diving, a level past the boundary whose pieces the giant levels' window doesn't have yet (built on the worker
     # thread, settle_exact()) stays instanced until they're written: sinking, the way a rising level waits for its
     # instances (built here, the window had it in the same tick)
     sinking = []
     if exact_async(lattice, state, flying) and wanted:
         have = state.exact
-        sinking = [k for k in range(first, boundary) if k not in have and drawn(lattice, k, first)
-                   and any(o.get(LEVEL_KEY) == k and _built.get(o.name) is not None for o in objects)]
+        with_built = {o.get(LEVEL_KEY) for o in objects if _built.get(o.name) is not None}
+        sinking = [k for k in range(first, boundary, every) if k not in have and k in with_built]
     instanced = rising + sinking + [k for k in wanted if k >= boundary and drawn(lattice, k, first)]
     # Diving, the next finer levels with parts, built before they're wanted (EARLY_TIME): each with how long until it
     # is, from the dive's rate, d(ln h)/dt. A level is wanted (wanted_levels()) once the one level_step coarser has
@@ -1406,7 +1419,7 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
             aim(level_obj, built, (camera - offset) / scale, window / scale, sight)
         else:
             fade(level_obj, built, (camera - offset) / scale, settings)
-    giant = [k for k in range(first, boundary) if drawn(lattice, k, first)] if wanted else []
+    giant = list(range(first, boundary, every)) if wanted else []
     settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, window, giant, settings, shape, phases,
                  placer, below, exact_from, exact_landed, flying)
 
@@ -1801,8 +1814,16 @@ def settle_exact(lattice, obj, state, world, text, camera, q, h, clip_end, windo
 
 def exact_objects(obj, state):
     """The map's giant levels' objects (exact_object()'s and those made since, free_exact_object()), by name: the
-    first time a map's state asks, every one emptied (a file's are saved with the windows its flight had)"""
-    objects = {o.name: o for o in obj.children if o.get(EXACT_KEY) == obj.name}
+    first time a map's state asks, every one emptied (a file's are saved with the windows its flight had). Kept once
+    found, as pool()'s are (free_exact_object() adds to them), while they're all still the map's."""
+    objects = _exact_objects.get(obj.name)
+    try:
+        if objects is not None and not all(o.parent == obj for o in objects.values()):
+            objects = None
+    except ReferenceError:
+        objects = None
+    if objects is None:
+        objects = _exact_objects[obj.name] = {o.name: o for o in obj.children if o.get(EXACT_KEY) == obj.name}
     if not state.exact_emptied:
         state.exact_emptied = True
         for o in objects.values():
@@ -2070,6 +2091,8 @@ def forget(_dummy=None):
     """After loading a file: another file's levels don't apply; each is built again at its first settle (and builds
     under way on the worker thread are thrown away)"""
     _built.clear()
+    _pools.clear()
+    _exact_objects.clear()
     for name in _maps:
         background.forget("parts:" + name)
         background.forget("parts-exact:" + name)
