@@ -752,8 +752,17 @@ class Topology:
         if found is False:
             make = getattr(_native, "MeshTopology", None)
             floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+            more = {}
+            if getattr(_native, "surface_below", None) is not None:
+                # For the point below: each face's ball, and the search's own polynomials (a smooth chart's) or the
+                # vertices (a flat one's patches)
+                more = dict(middle=floats(self.middle), radius=floats(self.radius))
+                if self.chart.flat_cells:
+                    more["positions"] = floats(self.positions)
+                else:
+                    more.update(search_order=int(self.chart.order), search_patches=floats(self.chart._search_patches()))
             found = None if make is None else make([list(c) for c in self.corners], floats(self.sigma_lo),
-                                                   floats(self.sigma_hi), floats(self.chart.bend_norms()))
+                                                   floats(self.sigma_hi), floats(self.chart.bend_norms()), **more)
             self._core_mesh = found
         return found
 
@@ -946,6 +955,8 @@ class World:
         self.N = self.k ** self.n
         self.face, self.U, self.V = topology.params(self.A, self.N)[0]
         self._point = None
+        # (A loop makes the world again in place, __init__ on it: its core's anchor goes with the old one)
+        self._core = False
 
     def __getstate__(self):
         # Sent to a build process (background.py) without what a substitution map's frames hang on it, the map's
@@ -954,6 +965,8 @@ class World:
         # 
         state = dict(self.__dict__)
         state.pop("substitution", None)
+        # (The core's handle stays in this process: a build process makes its own)
+        state.pop("_core", None)
         return state
 
     def across(self, level):
@@ -967,6 +980,15 @@ class World:
     def from_text(text, rho, topology, k):
         n, *A = text.split()
         return World(int(n), [int(c, 16) for c in A], rho, topology, k)
+
+    def core(self):
+        """The core's world (Rust: the anchor's exact point and the bases' offsets from it, kept as the points below
+        find them), made once; None without a core that has it"""
+        found = self.__dict__.get("_core", False)
+        if found is False:
+            make = getattr(_native, "SurfaceWorld", None)
+            found = self._core = None if make is None else make(self.N, self.rho, self.face, self.U, self.V)
+        return found
 
     def anchor_point(self):
         """A's place in the mesh's units, exactly (Topology.point())"""
@@ -1158,6 +1180,8 @@ class Below:
         # the base read at the world's new level put the point k^j times nearer its face's corner: after every loop
         # stay() walked from there, to whichever dip, and over a saddle corner the point below jumped to the other one
         self.n = world.n
+        if self.from_core(world, p, start):
+            return
         top = world.topology
         N = world.N
         inv_n = 1 / N
@@ -1212,6 +1236,53 @@ class Below:
         distance = float(np.linalg.norm(out))
         self.height = distance if float(out @ self.normal) >= 0.0 else -distance
         self.q = q
+
+    def from_core(self, world, p, start):
+        """The walk by the core (Rust: below.rs, the anchor's exact point and the bases' offsets kept with the world,
+        the rest floats, without Python's lock): True if it found the point, False without a core that has it, or
+        where it leaves the search to the Python (a smooth chart's, by a border where no piece is regular). A dozen of
+        these a tick, the drone's and the 3D frames' points ahead, were a seventh of a smooth map's tick: a search of
+        every face in Python for a point far from the anchor, then an exact point and a chart search for each face
+        crossed."""
+        native = getattr(_native, "surface_below", None)
+        top = world.topology
+        if native is None:
+            return False
+        mesh, handle = top.core_mesh(), world.core()
+        if mesh is None or handle is None:
+            return False
+        chart = top.chart
+        point = tuple(float(c) for c in p)
+        start = None if start is None else (int(start[0]), int(start[1]), int(start[2]))
+        if chart.flat_cells:
+            ask = lambda: native(mesh, handle, None, point, start)
+        else:
+            core = chart.core()
+            if core is None:
+                return False
+            ask = lambda: chart._core_ask(core, lambda: native(mesh, handle, core, point, start))
+        try:
+            found = ask()
+        except ValueError:
+            return False
+        if found is None:
+            return False
+        f, Ub, Vb, d, base_offset, foot, normal, height = found
+        self.face, self.base, self.d = f, (Ub, Vb), np.array(d)
+        self.base_offset, self.foot = np.array(base_offset), np.array(foot)
+        self.q = np.asarray(p, dtype=float) / world.rho
+        if normal is None:
+            # By a border between quads and triangles: the chart's own normal (its depth there is its own)
+            N = world.N
+            u = quotient(Ub, N) + self.d[0] * (1 / N)
+            v = quotient(Vb, N) + self.d[1] * (1 / N)
+            self.normal = top.normal(f, min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0))
+            out = self.q - self.foot
+            distance = float(np.linalg.norm(out))
+            self.height = distance if float(out @ self.normal) >= 0.0 else -distance
+        else:
+            self.normal, self.height = np.array(normal), height
+        return True
 
     @staticmethod
     def global_face(world, q):
