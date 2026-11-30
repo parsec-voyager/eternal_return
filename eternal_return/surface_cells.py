@@ -18,6 +18,7 @@ its own (u, v) the halves of square cells (motif.CELLS): its up cells are kind U
 its square cell's corner.
 """
 
+import functools
 import math
 from fractions import Fraction
 
@@ -58,11 +59,19 @@ class CellRule:
             return math.inf
         if e * self.log_loop < -745.2:
             return 0.0
-        return float(self.k ** e) if e >= 0 else float(Fraction(1, self.k ** -e))
+        return power_float(self.k, e)
 
     def log_shrink(self, d, shift=0):
         """The log of shrink_float(d, shift), past a float's range too"""
         return (shift - d) * self.log_loop
+
+
+@functools.lru_cache(maxsize=4096)
+def power_float(k, e):
+    """k^e as a float, correctly rounded (e of either sign, the answer within a float's range). Kept: a settle asks
+    for the same few dozen some 200 times a frame, each a Fraction of a power of k (the Penrose rules' are kept too:
+    cyclotomic.phi_power_float())"""
+    return float(k ** e) if e >= 0 else float(Fraction(1, k ** -e))
 
 
 _rules = {}
