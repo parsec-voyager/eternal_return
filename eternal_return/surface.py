@@ -976,10 +976,12 @@ class World:
 
     def text(self):
         """n and A as text (what the map keeps: save()), made once: asked some 70 times a tick, by every engine to see
-        whether what it built was for this world"""
-        if self._text is None:
-            self._text = " ".join([str(self.n)] + [format(c, "x") for c in self.A])
-        return self._text
+        whether what it built was for this world. (Read from __dict__: a world pickled before it was kept, as the
+        recorded builds' are, hasn't it.)"""
+        found = self.__dict__.get("_text")
+        if found is None:
+            found = self._text = " ".join([str(self.n)] + [format(c, "x") for c in self.A])
+        return found
 
     @staticmethod
     def from_text(text, rho, topology, k):
