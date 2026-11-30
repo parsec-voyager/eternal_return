@@ -2066,6 +2066,17 @@ def placed(world, text, record):
     return kept
 
 
+def given_record(world, text, record):
+    """A level's record as the core's floor_decide() takes it: placed in today's map (placed(): its middle, the camera
+    its outlines were cut for, how much bigger map units are now), its window (its own units), how much of its colors
+    it shows, whether it was built coarse, whether a bar holds its whole window, whether it came out empty, the heights
+    it's due again below (split, holds, urgent) and how many faces it has"""
+    _text, center, camera, scale = placed(world, text, record)
+    return (center, camera, float(scale), float(record.window), float(record.shown), bool(record.coarse),
+            record.cover is not None, bool(record.empty), record.split_height, record.holds, record.urgent,
+            0 if record.sizes is None else len(record.sizes))
+
+
 def stale(world, text, record, foot, window, camera, outline_within, height, reach_wanted=None):
     """Whether a drawn level needs building again: its window no longer covering or far wider than a build now would
     be (schedule.OVERBUILT times reach_wanted, window by default), its bars cut into pieces for a drone much higher
@@ -2445,276 +2456,329 @@ def settle(obj, camera_world, start=True):
     drone, fading in from there) every level is drawn, the plain ones within radius of their tiles, the coarse ones
     out to the sight, up to the first whose bar holds the whole view; past the giant ones' threshold, the floor takes
     the color of the bar the drone is in, if any. With builds on the worker thread, each is asked for and built ahead of
-    the drone's flight by the time builds take (BUILD_SLACK)."""
-    world = surface.world_of(obj)
-    top = world.topology
-    faces = faces_of(obj, top)
-    st = state_of(obj, top)
-    text = world.text()
-    camera = surface.map_point(obj, camera_world)
-    below = surface.below_of(obj, world, camera)
-    height = max(abs(below.height) * world.rho, 1e-300)
-    foot = world.rho * below.foot
-    unit = float(np.linalg.norm(surface.world_vector(obj, (1.0, 0.0, 0.0))))
-    clip_end = surface.drone_clip_end() / unit
-    if clip_end <= 0.0:
-        return
-    sight = float(surface.setting(obj, "window")) * clip_end
-    motifs = motifs_of(obj)
-    # Only the fade in: older maps hold an [in, in, out, out] band, and nothing fades out now
-    settings = {"fade": list(setting(obj, "fade") or [])[:2]}
-    focal = float(setting(obj, "focal"))
-    bar = 2.0 * float(setting(obj, "half_width"))
-    radius = float(setting(obj, "radius"))
-    rule = faces.rule
-    # Levels are measured from level r: 0, or deep down, where level 0's tiles are near a float's range (an endless
-    # plane is a thousand levels deep from the start), the coarsest whose tiles are about e^LOG_ROOM
-    r, shrink = 0, rule.shrink_float
-    tile0 = surface_tile(world, faces, below, 0)           # level r's tile edge where the drone is, map units
-    if not tile0 < BIG_TILE:
-        r = max(0, math.ceil((rule.log_shrink(0, world.n) - LOG_ROOM) / rule.log_loop))
-        shrink = lambda d: rule.shrink_float(d - r)
-        tile0 = surface_tile(world, faces, below, r)
-    px0 = focal * bar * tile0 / height                     # level r's bars' width under the drone, px
-    strip = float(setting(obj, "outline")) * bar
-    outline_within = functools.lru_cache(None)(lambda d: focal * strip * tile0 * shrink(d) / OUTLINE_PX)
-    log_level = lambda x: math.log(max(x, 1e-300)) / rule.log_loop
-    # Level d's bars are px0 LAMBDA^(r - d) wide and its tiles tile0 LAMBDA^(r - d): the finest drawn has bars
-    # min_bar_px wide; plain while radius of its tiles fit in the sight; giant past GIANT
-    finest = max(0, r + math.ceil(log_level(px0 / float(setting(obj, "min_bar_px")))))
-    plain = min(finest, max(0, r + math.ceil(log_level(radius * tile0 / sight))))
-    drawable = min(plain, max(0, r + math.ceil(log_level(tile0 / (GIANT * sight)))))
-    drawn_window = functools.lru_cache(None)(lambda d: min(sight, radius * tile0 * shrink(d)))
-    # With nothing drawn yet at a start (a flight's, a map just made), everything is built before the first picture. Not
-    # in flight: there nothing drawn is a fast climb outrunning its builds (the coarse levels coming into sight not
-    # built yet, the finer ones gone too fine), and every level built here at once froze the flight 1-2 s (the Tile
-    # Selected Object button's Suzanne, gliding and climbing back)
-    first = not st.drawn and start
-    # Where the drone will be when a build asked for now is drawn (soon), and each level's build (plan()): its middle,
-    # how far it reaches, and how far ahead of the drone it is
-    now = time.perf_counter()
-    velocity = st.motion.velocity(world, text, foot, height, now, surface.transform)
-    wait = st.motion.wait("floor") if background.enabled and not first else 0.0
-    speed = float(np.linalg.norm(velocity))
-    flown = st.motion.travel(wait)                         # how far the drone flies in the wait, in s of velocity
-    ahead = velocity * flown
-    foot_soon = tuple((foot + ahead).tolist())
-    camera_soon = tuple((np.asarray(camera, dtype=float) + ahead).tolist())
-    # Climbing, the sight CLIMB_AHEAD s on, which a coarse level is built out to (CLIMB_AHEAD)
-    sight_ahead = sight * math.exp(min(max(st.motion.descent, 0.0) * CLIMB_AHEAD, 30.0))
+    the drone's flight by the time builds take (BUILD_SLACK). The tick's map and drone and its levels (FloorTick.of()),
+    then what it does with them (FloorTick.act())."""
+    tick = FloorTick.of(obj, camera_world, start)
+    if tick is not None:
+        tick.act()
 
-    @functools.lru_cache(None)
-    def plan(d):
+
+class FloorTick:
+    """One tick of a map's floor (settle()): where the drone and its map are, which levels are drawn and how (finest,
+    plain, drawable), and each level's build: its plan, how much of its colors it shows, whether it's due, what a build
+    of it is worth now. Made by of(), which also takes in the worker threads' finished builds and cuts the kept levels
+    (Penrose's) round where the drone will be; act() does the rest."""
+
+    @classmethod
+    def of(cls, obj, camera_world, start=True):
+        """The tick, or None with no view at all (a clip end of 0)"""
+        world = surface.world_of(obj)
+        camera = surface.map_point(obj, camera_world)
+        below = surface.below_of(obj, world, camera)
+        unit = float(np.linalg.norm(surface.world_vector(obj, (1.0, 0.0, 0.0))))
+        clip_end = surface.drone_clip_end() / unit
+        if clip_end <= 0.0:
+            return None
+        tick = cls()
+        tick._take(obj, world, camera, below, clip_end, start)
+        return tick
+
+    def _take(self, obj, world, camera, below, clip_end, start):
+        top = world.topology
+        self.obj, self.world, self.camera, self.below = obj, world, camera, below
+        self.faces = faces = faces_of(obj, top)
+        self.st = st = state_of(obj, top)
+        self.text = text = world.text()
+        self.height = height = max(abs(below.height) * world.rho, 1e-300)
+        self.foot = foot = world.rho * below.foot
+        self.sight = sight = float(surface.setting(obj, "window")) * clip_end
+        self.motifs = motifs_of(obj)
+        # Only the fade in: older maps hold an [in, in, out, out] band, and nothing fades out now
+        self.settings = settings = {"fade": list(setting(obj, "fade") or [])[:2]}
+        focal = float(setting(obj, "focal"))
+        bar = 2.0 * float(setting(obj, "half_width"))
+        self.radius = radius = float(setting(obj, "radius"))
+        self.min_bar_px = float(setting(obj, "min_bar_px"))
+        rule = faces.rule
+        # Levels are measured from level r: 0, or deep down, where level 0's tiles are near a float's range (an endless
+        # plane is a thousand levels deep from the start), the coarsest whose tiles are about e^LOG_ROOM
+        r, shrink = 0, rule.shrink_float
+        tile0 = surface_tile(world, faces, below, 0)           # level r's tile edge where the drone is, map units
+        if not tile0 < BIG_TILE:
+            r = max(0, math.ceil((rule.log_shrink(0, world.n) - LOG_ROOM) / rule.log_loop))
+            shrink = lambda d: rule.shrink_float(d - r)
+            tile0 = surface_tile(world, faces, below, r)
+        self.r, self.shrink, self.tile0 = r, shrink, tile0
+        self.px0 = px0 = focal * bar * tile0 / height          # level r's bars' width under the drone, px
+        strip = float(setting(obj, "outline")) * bar
+        self.outline_within = functools.lru_cache(None)(lambda d: focal * strip * tile0 * shrink(d) / OUTLINE_PX)
+        log_level = lambda x: math.log(max(x, 1e-300)) / rule.log_loop
+        # Level d's bars are px0 LAMBDA^(r - d) wide and its tiles tile0 LAMBDA^(r - d): the finest drawn has bars
+        # min_bar_px wide; plain while radius of its tiles fit in the sight; giant past GIANT
+        self.finest = finest = max(0, r + math.ceil(log_level(px0 / self.min_bar_px)))
+        self.plain = plain = min(finest, max(0, r + math.ceil(log_level(radius * tile0 / sight))))
+        drawable = min(plain, max(0, r + math.ceil(log_level(tile0 / (GIANT * sight)))))
+        self.drawn_window = functools.lru_cache(None)(lambda d: min(sight, radius * tile0 * shrink(d)))
+        # With nothing drawn yet at a start (a flight's, a map just made), everything is built before the first
+        # picture. Not in flight: there nothing drawn is a fast climb outrunning its builds (the coarse levels coming
+        # into sight not built yet, the finer ones gone too fine), and every level built here at once froze the flight
+        # 1-2 s (the Tile Selected Object button's Suzanne, gliding and climbing back)
+        self.first = not st.drawn and start
+        # Where the drone will be when a build asked for now is drawn (soon), and each level's build (plan()): its
+        # middle, how far it reaches, and how far ahead of the drone it is
+        self.now = time.perf_counter()
+        self.velocity = velocity = st.motion.velocity(world, text, foot, height, self.now, surface.transform)
+        wait = st.motion.wait("floor") if background.enabled and not self.first else 0.0
+        self.speed = float(np.linalg.norm(velocity))
+        self.flown = st.motion.travel(wait)                    # how far the drone flies in the wait, in s of velocity
+        ahead = velocity * self.flown
+        self.foot_soon = foot_soon = tuple((foot + ahead).tolist())
+        self.camera_soon = tuple((np.asarray(camera, dtype=float) + ahead).tolist())
+        # Climbing, the sight CLIMB_AHEAD s on, which a coarse level is built out to (CLIMB_AHEAD)
+        self.sight_ahead = sight * math.exp(min(max(st.motion.descent, 0.0) * CLIMB_AHEAD, 30.0))
+        self.plan = functools.lru_cache(None)(self._plan)
+        # What the worker threads have finished, and the giant levels, read here (giant_tint()), kept round where the
+        # drone will be; the levels drawn are cut by their builds (tiles())
+        collect(obj, st)
+        reach = lambda d: self.plan(d)[1] + self.plan(d)[2]
+        if drawable > 0 and not periodic(faces):
+            kept_levels(world, faces, below, st, drawable - 1, np.asarray(foot_soon), reach, lowest=drawable - 1)
+        # A giant level one of whose bars' edges is within sight is drawn as a coarse level, not left to the tint:
+        # tinted, it showed all or nothing (the whole floor its color with the drone in its bar, nothing with the drone
+        # beside it), and changed in one frame as the drone shrank it past the threshold, half the view a moment
+        # before (the endless Penrose plane's dive: 70% seams at recenters). Drawn until the edge is EDGE_KEEP sights
+        # off, so a drone hovering by it doesn't switch it every tick.
+        giant_centers = [None]
+        for _ in range(EDGE_LEVELS if world.n >= FLOAT_N else 0):
+            d = drawable - 1
+            if d < 0:
+                break
+            if not periodic(faces) and d not in st.levels:
+                kept_levels(world, faces, below, st, d, np.asarray(foot_soon), reach, lowest=d)
+            _found, left = giant_answer(obj, world, faces, below, st, d, foot, sight, giant_centers)
+            if left > (EDGE_KEEP if d in st.drawn else EDGE_DRAW) * sight:
+                break
+            drawable = d
+        self.drawable = drawable
+        let_go(st, finest + 2)
+        # How much of its colors level d shows, in fade steps (asked some 60 times a tick)
+        self.fade_steps = functools.lru_cache(None)(lambda d: substitution.fade(settings, px0 * shrink(d)) * FADE_STEPS)
+        self.floor_wait = st.motion.wait("floor")
+        self.foot_now = tuple(foot.tolist())
+
+    def _plan(self, d):
         """Level d's build: its middle (where the drone will be when it's drawn, and up to its slack further along the
         flight), how far it reaches (its window and slack, or climbing, the sight ahead: CLIMB_AHEAD) and how far its
         middle is past where the drone will be"""
-        window = drawn_window(d)
+        window = self.drawn_window(d)
         margin = (BUILD_SLACK - 1.0) * window
-        past = min(margin, speed * flown)
-        lead = speed * flown + past
-        reach = max(window + margin, min(sight_ahead, radius * tile0 * shrink(d)))
-        return (foot + velocity * (lead / speed) if lead else foot), reach, past
+        past = min(margin, self.speed * self.flown)
+        lead = self.speed * self.flown + past
+        reach = max(window + margin, min(self.sight_ahead, self.radius * self.tile0 * self.shrink(d)))
+        return (self.foot + self.velocity * (lead / self.speed) if lead else self.foot), reach, past
 
-    # What the worker threads have finished, and the giant levels, read here (giant_tint()), kept round where the drone
-    # will be; the levels drawn are cut by their builds (tiles())
-    collect(obj, st)
-    if drawable > 0 and not periodic(faces):
-        kept_levels(world, faces, below, st, drawable - 1, np.asarray(foot_soon), lambda d: plan(d)[1] + plan(d)[2],
-                    lowest=drawable - 1)
-    # A giant level one of whose bars' edges is within sight is drawn as a coarse level, not left to the tint: tinted,
-    # it showed all or nothing (the whole floor its color with the drone in its bar, nothing with the drone beside
-    # it), and changed in one frame as the drone shrank it past the threshold, half the view a moment before
-    # (the endless Penrose plane's dive: 70% seams at recenters). Drawn until the edge is EDGE_KEEP sights off, so a
-    # drone hovering by it doesn't switch it every tick.
-    giant_centers = [None]
-    for _ in range(EDGE_LEVELS if world.n >= FLOAT_N else 0):
-        d = drawable - 1
-        if d < 0:
-            break
-        if not periodic(faces) and d not in st.levels:
-            kept_levels(world, faces, below, st, d, np.asarray(foot_soon), lambda k: plan(k)[1] + plan(k)[2], lowest=d)
-        _found, left = giant_answer(obj, world, faces, below, st, d, foot, sight, giant_centers)
-        if left > (EDGE_KEEP if d in st.drawn else EDGE_DRAW) * sight:
-            break
-        drawable = d
-    let_go(st, finest + 2)
-    # How much of its colors level d shows (None: not drawn at all), in fade steps (asked some 60 times a tick)
-    fade_steps = functools.lru_cache(None)(lambda d: substitution.fade(settings, px0 * shrink(d)) * FADE_STEPS)
-
-    def shown_of(d):
-        if not drawable <= d <= finest:
+    def shown_of(self, d):
+        """How much of its colors level d shows (None: not drawn at all)"""
+        if not self.drawable <= d <= self.finest:
             return None
-        if d < plain:
+        if d < self.plain:
             return 1.0
-        steps = fade_steps(d)
+        steps = self.fade_steps(d)
         # A drawn level keeps its step until the fade is FADE_HOLD of a step past its edge: a drone holding its height
         # near one switched a level between two steps and back within a tick or two, a flicker
-        entry = st.drawn.get(d)
+        entry = self.st.drawn.get(d)
         if entry is not None and abs(steps - entry[1].shown * FADE_STEPS) < 0.5 + FADE_HOLD:
             return entry[1].shown
         return round(steps) / FADE_STEPS
 
-    def due(d, record):
+    def due(self, d, record):
         """Whether a build of level d drawn as record needs doing again by the time one asked for now is drawn"""
-        return stale(world, text, record, foot_soon, drawn_window(d), camera_soon, outline_within(d), height,
-                     plan(d)[1])
+        return stale(self.world, self.text, record, self.foot_soon, self.drawn_window(d), self.camera_soon,
+                     self.outline_within(d), self.height, self.plan(d)[1])
 
-    def short(d):
+    def short(self, d):
         """Whether level d is drawn short of the drone now (or not drawn at all)"""
-        entry = st.drawn.get(d)
-        return entry is None or not covers(world, text, entry[1], foot, drawn_window(d))
+        entry = self.st.drawn.get(d)
+        return entry is None or not covers(self.world, self.text, entry[1], self.foot, self.drawn_window(d))
 
-    floor_wait = st.motion.wait("floor")
-    foot_now = tuple(foot.tolist())
+    def given(self):
+        """The tick as the core's floor_decide() takes it (Rust: settle.rs), plain data: its scalars (the levels'
+        sizes and outline reaches a level each from drawable to finest, what builds cost), the tunables (this module's
+        and schedule's: the source of truth), each level drawn and each finished build still to write (given_record())
+        and the levels with builds under way"""
+        st = self.st
+        levels = range(self.drawable, self.finest + 1)
+        cost = lambda kind: st.motion.costs.guess(kind, 1.0, COST_FIRST)
+        tick = (self.height, self.foot_now, self.foot_soon, self.camera_soon,
+                tuple(np.asarray(self.velocity, dtype=float).tolist()), self.speed, self.flown, st.motion.descent,
+                self.floor_wait, self.sight, self.sight_ahead, self.radius, self.tile0, self.px0, self.finest,
+                self.plain, self.drawable, [self.shrink(d) for d in levels], [self.outline_within(d) for d in levels],
+                self.settings["fade"], self.min_bar_px, cost("floor coarse"), cost("floor plain"))
+        tunables = (FADE_STEPS, substitution.FADE_STEPS, FADE_HOLD, INK, URGENT_SHARE, schedule.REFRESH,
+                    schedule.VIEW_REACH, schedule.URGENCY_TIME, BUILD_SLACK, schedule.OVERBUILT, SPLIT_FOLLOW,
+                    WRITE_FACES)
+        record = functools.partial(given_record, self.world, self.text)
+        return (tick, tunables, [(d, level_obj is not None, record(r)) for d, (level_obj, r) in st.drawn.items()],
+                [(d, record(built[1])) for d, built in st.ready.items()], list(st.jobs))
 
-    def worth(d, shown, quality=False):
+    def worth(self, d, shown, quality=False):
         """What a build of level d asked for now puts right: (stake, how soon it's wanted, s; see schedule.value()).
         Its disc's share of the view times how much of its colors it shows (shown), times how much of the
         disc it would leave missing by the time it lands: all of it if it's not drawn, the part past its drawn window
         if that's short then, else nothing but how it looks (REFRESH: cut finer, outlines, trimmed, built coarse). Not
         short yet but short by then: wanted once it's short. Seen as it will be when it lands: diving, the drone lower
         (by the map's descent over the floor's wait), the level's disc more of the view and its bars wider, more shown."""
-        window = drawn_window(d)
-        sinking = max(0.0, -st.motion.descent) * floor_wait
-        height_then = height * math.exp(-sinking)
-        if d >= plain:
-            shown = max(shown, substitution.fade(settings, px0 * shrink(d) * math.exp(sinking)))
+        window = self.drawn_window(d)
+        sinking = max(0.0, -self.st.motion.descent) * self.floor_wait
+        height_then = self.height * math.exp(-sinking)
+        if d >= self.plain:
+            shown = max(shown, substitution.fade(self.settings, self.px0 * self.shrink(d) * math.exp(sinking)))
         stake = INK * schedule.view_share(window, height_then) * shown
-        entry = st.drawn.get(d)
+        entry = self.st.drawn.get(d)
         if entry is None:
             return stake, 0.0
-        _text, center, _camera, scale = placed(world, text, entry[1])
+        _text, center, _camera, scale = placed(self.world, self.text, entry[1])
         if entry[1].urgent is not None and height_then < scale * entry[1].urgent:
             # Drawn, but for a drone far higher (urgent_below()): wrong, though not as wrong as missing
             return stake * URGENT_SHARE, 0.0
         reach = scale * entry[1].window
         with np.errstate(over="ignore", invalid="ignore"):
-            gap_now = math.dist(center, foot_now) + window - reach
-            gap_soon = math.dist(center, foot_soon) + window - reach
+            gap_now = math.dist(center, self.foot_now) + window - reach
+            gap_soon = math.dist(center, self.foot_soon) + window - reach
         if quality or not gap_soon > 0.0:
             return stake * schedule.REFRESH, 0.0
         missing = min(1.0, gap_soon / (2.0 * window))
-        return stake * missing, (0.0 if gap_now > 0.0 or speed <= 0.0 else -gap_now / speed)
+        return stake * missing, (0.0 if gap_now > 0.0 or self.speed <= 0.0 else -gap_now / self.speed)
 
-    def ask(d, shown, coarse, wait_here, stake, needed_in=0.0):
+    def ask(self, d, shown, coarse, wait_here, stake, needed_in=0.0):
         """Level d built (build_level()), unless a finished build of it still to write does for now, at what it's
         worth (worth()'s stake and how soon it's wanted, for what such builds take)"""
+        st = self.st
         kind = "floor coarse" if coarse else "floor plain"
-        priority = schedule.priority(stake, needed_in, floor_wait, st.motion.costs.guess(kind, 1.0, COST_FIRST))
+        priority = schedule.priority(stake, needed_in, self.floor_wait, st.motion.costs.guess(kind, 1.0, COST_FIRST))
         if not wait_here:
             ready = st.ready.get(d)
-            if ready is not None and ready[1].coarse >= coarse and not due(d, ready[1]):
+            if ready is not None and ready[1].coarse >= coarse and not self.due(d, ready[1]):
                 return
-        center, reach, _lead = plan(d)
+        center, reach, _lead = self.plan(d)
         # Its tiles, as far as a coarse level's box reaches (its corners), kept for the 3D parts' builds too
-        want_tiles(st, "floor", d, world, center, reach * (BOX_CORNER if coarse else 1.0), now)
-        build_level(obj, world, faces, st, motifs, d, shown, coarse, foot, center, reach, text, camera_soon,
-                    outline_within(d), height, below, wait=wait_here, priority=priority,
-                    urgent=needed_in <= floor_wait)
+        want_tiles(st, "floor", d, self.world, center, reach * (BOX_CORNER if coarse else 1.0), self.now)
+        build_level(self.obj, self.world, self.faces, st, self.motifs, d, shown, coarse, self.foot, center, reach,
+                    self.text, self.camera_soon, self.outline_within(d), self.height, self.below, wait=wait_here,
+                    priority=priority, urgent=needed_in <= self.floor_wait)
 
-    # Writing, at most WRITE_FACES a tick (and one mesh however big): the finished builds of levels drawn short of the
-    # drone first, then a fade step (the level furthest behind its colors), then the rest. A rebuilt level shows the
-    # same picture a tick later, but one drawn short shows the floor through, and a level kept waiting for its colors
-    # (builds written every tick of a fast dive) jumped several steps at once.
-    wrote = write_ready(obj, st, shown_of, short, 0, urgent=True)
-    behind = [(abs(record.shown - (shown_of(d) or 0.0)), d) for d, (level_obj, record) in st.drawn.items()
-              if level_obj is not None and (shown_of(d) or 0.0) > 0.0]
-    if behind and max(behind)[0] > 1e-9 and wrote < WRITE_FACES:
-        d = max(behind)[1]
-        wrote += recolor(obj, d, *st.drawn[d], shown_of(d))
-    wrote += write_ready(obj, st, shown_of, short, wrote, urgent=False)
-    # What to draw: (d, shown, coarse)
-    wanted = {}
-    for d in range(plain, finest + 1):
-        shown = shown_of(d)
-        if shown > 0.0:
-            wanted[d] = (shown, False)
-    covered = False
-    fresh = set()                    # the levels known to be up to date this tick
-    for d in range(plain - 1, drawable - 1, -1):
-        wanted[d] = (1.0, True)
-        entry = st.drawn.get(d)
-        # One never drawn is built: at a flight's start here and now, whether its bar holds the view saying where the
-        # walk ends; in flight on a worker thread, first in line, the walk going on past it until it's drawn (built
-        # here, by a corner of 3 or 5 faces on the smooth pretzel, deep down, one took 16 s). One drawn
-        # from a build of when it was plain (diving, every level turns coarse in turn) is built coarse: its plain build
-        # reaches past the sight, so it's never due, and it says nothing of a bar holding the view, so the walk went on
-        # to the giant levels, every one drawn as it was when plain: 50 levels of 8,500 bars where 20 were wanted
-        if entry is None or due(d, entry[1]):
-            ask(d, 1.0, True, first, *worth(d, 1.0))
-        elif not entry[1].coarse:
-            ask(d, 1.0, True, False, *worth(d, 1.0, quality=True))
-        fresh.add(d)
-        entry = st.drawn.get(d)
-        if entry is not None and entry[1].cover is not None:
-            covered = True
-            break
-    # Free the levels not wanted, and empty any of the map's level objects not in use (after a file loads, the levels
-    # it was saved with, which nothing here knows of)
-    for d in [d for d in st.drawn if d not in wanted]:
-        st.drawn.pop(d)
-    # And their builds still waiting on the worker thread (all but the finest's, built ahead of need below): diving,
-    # those of the levels left behind stayed in line, some 230 ten seconds into a fast dive
-    for d in [d for d in st.jobs if d not in wanted and d != finest]:
-        background.cancel((obj.name, d))
-        st.jobs.pop(d)
-    used = {o.name for o, _r in st.drawn.values() if o is not None}
-    for child in obj.children:
-        if child.get(LEVEL_KEY) == obj.name and child.name not in used and len(child.data.polygons):
-            tiling.write_mesh(child, np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 4)))
-    started = time.perf_counter()
-    # The finest first: they're the ones under the drone. Handed to the worker thread, a level stays as it is (or, new,
-    # undrawn: its bars are a fraction of a pixel wide) until its build is done; built here (no worker thread), those
-    # due wait their turn once a tick has spent BUILD_BUDGET.
-    for d, (shown, coarse) in sorted(wanted.items(), reverse=True):
-        entry = st.drawn.get(d)
-        if d not in fresh and (entry is None or due(d, entry[1])):
-            if first or not background.enabled:
-                if entry is None or time.perf_counter() - started < BUILD_BUDGET:
-                    ask(d, shown, coarse, True, 1.0)
-            else:
-                ask(d, shown, coarse, False, *worth(d, shown))
-        level_obj, record = st.drawn.get(d, (None, None))
-        if level_obj is None:
-            continue
-        if abs(record.shown - shown) > 1e-9 and (wrote < WRITE_FACES or first):
-            wrote += recolor(obj, d, level_obj, record, shown)
-        offset, scale = surface.transform(world, text, record)
-        place_pushed(level_obj, offset + scale * record.center, scale)
-    # The next finer level built ahead of need, kept until it fades in (write_ready()): diving, a new level comes in
-    # every quarter of a second or so, and asked for only once it showed, it came in half faded in (the Penrose sphere's
-    # dive, a level that should have been drawn half shown missing in two thirds of the ticks)
-    if background.enabled and not first and plain <= finest and finest not in wanted:
-        ready = st.ready.get(finest)
-        if ready is None or due(finest, ready[1]):
-            # Worth what it shows once it fades in (its first step), wanted once its bars are min_bar_px wide: diving
-            # (schedule.Motion's rate), the drone's height falls and its bars widen
-            px = px0 * shrink(finest)
-            rate = st.motion.descent
-            needed_in = (math.log(float(setting(obj, "min_bar_px")) / px) / -rate
-                         if rate < 0.0 and 0.0 < px < float(setting(obj, "min_bar_px")) else 1.0)
-            ask(finest, 0.0, False, False, worth(finest, 1.0 / FADE_STEPS)[0], max(needed_in, 0.0))
-    # The giant levels' tint, from the coarsest level drawn: one that's past the giant ones' threshold now but not
-    # drawn yet (its build still on a worker thread, as it comes in from the giant ones at a loop or a dive) tints the
-    # floor until it's drawn. Tinted from the threshold, the floor went dark under such a band for the ticks between,
-    # and back as it landed: a hovering drone's floor flickered between the band's color and dark
-    top = max(drawable, min(st.drawn, default=drawable))
-    tint_floor(obj, st, None if covered else giant_tint(obj, world, faces, below, st, top, foot, sight))
-    # Finer levels on top: the finest unpushed, each coarser a step under; the floor a step under them all
-    push = 0.0
-    for d in sorted(st.drawn, reverse=True):
-        level_obj = st.drawn[d][0]
-        if level_obj is None:
-            continue
-        if abs(level_obj.get("sub_push", -1.0) - push) > 1e-12:
-            level_obj["sub_push"] = push
-            level_obj.update_tag(refresh={'OBJECT'})
-        push += PUSH_STEP
-    floor = surface.floor_object(obj)
-    add_push_drivers(floor)
-    if abs(floor.get("sub_push", -1.0) - push) > 1e-12:
-        floor["sub_push"] = push
-        floor.update_tag(refresh={'OBJECT'})
+    def act(self):
+        """The tick's writes and builds: the finished builds written (those of levels drawn short of the drone first),
+        the levels wanted asked for, the rest let go, each drawn level placed, the giant levels' tint, and the levels
+        pushed apart (finer on top)"""
+        obj, st, world, text = self.obj, self.st, self.world, self.text
+        finest, plain, drawable, first = self.finest, self.plain, self.drawable, self.first
+        shown_of, due, worth, ask = self.shown_of, self.due, self.worth, self.ask
+        # Writing, at most WRITE_FACES a tick (and one mesh however big): the finished builds of levels drawn short of
+        # the drone first, then a fade step (the level furthest behind its colors), then the rest. A rebuilt level shows
+        # the same picture a tick later, but one drawn short shows the floor through, and a level kept waiting for its
+        # colors (builds written every tick of a fast dive) jumped several steps at once.
+        wrote = write_ready(obj, st, shown_of, self.short, 0, urgent=True)
+        behind = [(abs(record.shown - (shown_of(d) or 0.0)), d) for d, (level_obj, record) in st.drawn.items()
+                  if level_obj is not None and (shown_of(d) or 0.0) > 0.0]
+        if behind and max(behind)[0] > 1e-9 and wrote < WRITE_FACES:
+            d = max(behind)[1]
+            wrote += recolor(obj, d, *st.drawn[d], shown_of(d))
+        wrote += write_ready(obj, st, shown_of, self.short, wrote, urgent=False)
+        # What to draw: (d, shown, coarse)
+        wanted = {}
+        for d in range(plain, finest + 1):
+            shown = shown_of(d)
+            if shown > 0.0:
+                wanted[d] = (shown, False)
+        covered = False
+        fresh = set()                    # the levels known to be up to date this tick
+        for d in range(plain - 1, drawable - 1, -1):
+            wanted[d] = (1.0, True)
+            entry = st.drawn.get(d)
+            # One never drawn is built: at a flight's start here and now, whether its bar holds the view saying where
+            # the walk ends; in flight on a worker thread, first in line, the walk going on past it until it's drawn
+            # (built here, by a corner of 3 or 5 faces on the smooth pretzel, deep down, one took 16 s). One drawn
+            # from a build of when it was plain (diving, every level turns coarse in turn) is built coarse: its plain
+            # build reaches past the sight, so it's never due, and it says nothing of a bar holding the view, so the
+            # walk went on to the giant levels, every one drawn as it was when plain: 50 levels of 8,500 bars where 20
+            # were wanted
+            if entry is None or due(d, entry[1]):
+                ask(d, 1.0, True, first, *worth(d, 1.0))
+            elif not entry[1].coarse:
+                ask(d, 1.0, True, False, *worth(d, 1.0, quality=True))
+            fresh.add(d)
+            entry = st.drawn.get(d)
+            if entry is not None and entry[1].cover is not None:
+                covered = True
+                break
+        # Free the levels not wanted, and empty any of the map's level objects not in use (after a file loads, the
+        # levels it was saved with, which nothing here knows of)
+        for d in [d for d in st.drawn if d not in wanted]:
+            st.drawn.pop(d)
+        # And their builds still waiting on the worker thread (all but the finest's, built ahead of need below):
+        # diving, those of the levels left behind stayed in line, some 230 ten seconds into a fast dive
+        for d in [d for d in st.jobs if d not in wanted and d != finest]:
+            background.cancel((obj.name, d))
+            st.jobs.pop(d)
+        used = {o.name for o, _r in st.drawn.values() if o is not None}
+        for child in obj.children:
+            if child.get(LEVEL_KEY) == obj.name and child.name not in used and len(child.data.polygons):
+                tiling.write_mesh(child, np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 4)))
+        started = time.perf_counter()
+        # The finest first: they're the ones under the drone. Handed to the worker thread, a level stays as it is (or,
+        # new, undrawn: its bars are a fraction of a pixel wide) until its build is done; built here (no worker thread),
+        # those due wait their turn once a tick has spent BUILD_BUDGET.
+        for d, (shown, coarse) in sorted(wanted.items(), reverse=True):
+            entry = st.drawn.get(d)
+            if d not in fresh and (entry is None or due(d, entry[1])):
+                if first or not background.enabled:
+                    if entry is None or time.perf_counter() - started < BUILD_BUDGET:
+                        ask(d, shown, coarse, True, 1.0)
+                else:
+                    ask(d, shown, coarse, False, *worth(d, shown))
+            level_obj, record = st.drawn.get(d, (None, None))
+            if level_obj is None:
+                continue
+            if abs(record.shown - shown) > 1e-9 and (wrote < WRITE_FACES or first):
+                wrote += recolor(obj, d, level_obj, record, shown)
+            offset, scale = surface.transform(world, text, record)
+            place_pushed(level_obj, offset + scale * record.center, scale)
+        # The next finer level built ahead of need, kept until it fades in (write_ready()): diving, a new level comes
+        # in every quarter of a second or so, and asked for only once it showed, it came in half faded in (the Penrose
+        # sphere's dive, a level that should have been drawn half shown missing in two thirds of the ticks)
+        if background.enabled and not first and plain <= finest and finest not in wanted:
+            ready = st.ready.get(finest)
+            if ready is None or due(finest, ready[1]):
+                # Worth what it shows once it fades in (its first step), wanted once its bars are min_bar_px wide:
+                # diving (schedule.Motion's rate), the drone's height falls and its bars widen
+                px = self.px0 * self.shrink(finest)
+                rate = st.motion.descent
+                needed_in = (math.log(self.min_bar_px / px) / -rate if rate < 0.0 and 0.0 < px < self.min_bar_px
+                             else 1.0)
+                ask(finest, 0.0, False, False, worth(finest, 1.0 / FADE_STEPS)[0], max(needed_in, 0.0))
+        # The giant levels' tint, from the coarsest level drawn: one that's past the giant ones' threshold now but not
+        # drawn yet (its build still on a worker thread, as it comes in from the giant ones at a loop or a dive) tints
+        # the floor until it's drawn. Tinted from the threshold, the floor went dark under such a band for the ticks
+        # between, and back as it landed: a hovering drone's floor flickered between the band's color and dark
+        top = max(drawable, min(st.drawn, default=drawable))
+        tint_floor(obj, st, None if covered else giant_tint(obj, world, self.faces, self.below, st, top, self.foot,
+                                                              self.sight))
+        # Finer levels on top: the finest unpushed, each coarser a step under; the floor a step under them all
+        push = 0.0
+        for d in sorted(st.drawn, reverse=True):
+            level_obj = st.drawn[d][0]
+            if level_obj is None:
+                continue
+            if abs(level_obj.get("sub_push", -1.0) - push) > 1e-12:
+                level_obj["sub_push"] = push
+                level_obj.update_tag(refresh={'OBJECT'})
+            push += PUSH_STEP
+        floor = surface.floor_object(obj)
+        add_push_drivers(floor)
+        if abs(floor.get("sub_push", -1.0) - push) > 1e-12:
+            floor["sub_push"] = push
+            floor.update_tag(refresh={'OBJECT'})
 
 
 def recolor(obj, d, level_obj, record, shown):
