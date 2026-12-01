@@ -2343,7 +2343,6 @@ def inside_bar(obj, world, faces, below, level, centers, d):
     f = below.face
     if level is None or f not in centers.ideal or not len(level.face):
         return None, 0.0
-    rows = np.flatnonzero(level.face == f)
     per = level.scale * max(float(faces.sigma[f]), 1e-300)
     # How far the point is from its face's sides: past them, other faces' bars aren't looked at
     u, v = (float(x) for x in centers.uv[f])
@@ -2353,8 +2352,9 @@ def inside_bar(obj, world, faces, below, level, centers, d):
     except OverflowError:
         side = math.inf                     # deep down (an endless plane's), the face's sides are past any sight
     clearance = min(side, level.window)
-    if not len(rows) or f not in level.roots:
+    if f not in level.roots:
         return None, clearance
+    # The point in the level's own units from its face's root, exactly, then as floats
     rule = level.rule
     (xa, xb), (ya, yb) = RING.exact_xy(level.roots[f][0])
     cx, cy = centers.ideal[f]
@@ -2362,13 +2362,25 @@ def inside_bar(obj, world, faces, below, level, centers, d):
     dx = q_sub(q_mul(cx, grow), (xa, xb))
     dy = q_sub(q_mul(cy, grow), (ya, yb))
     here = np.array([float_sqrt(dx[0], dx[1], 5), float_sqrt(dy[0], dy[1], 5) * RING.stretch])
+    found, clearance = bar_at(level, rule, motif_of(obj), f, here, per, clearance)
+    if found is None:
+        return None, clearance
+    return (outline_color(obj) if found else level_color(obj, d, 1.0)), clearance
+
+
+def bar_at(level, rule, motif, f, here, per, clearance):
+    """The bar of level's tiles on face f that a point (here: level units from the face's root) is in: (whether it's an
+    outline strip, or None if it's in none; the clearance, the least of clearance and how far the point is from any of
+    their bars' edges, times per: map units a level unit)"""
+    rows = np.flatnonzero(level.face == f)
+    if not len(rows):
+        return None, clearance
     # Only the tiles round the point (level units): further bars are at least that far, which caps the clearance
     turn = rule.orient[level.rot[rows].astype(np.int64), level.mirror[rows].astype(np.int64)]
     cents = level.rel[rows] + np.einsum("tij,tj->ti", turn, rule.middles[level.kind[rows]])
     reach = INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS
     rows = rows[np.linalg.norm(cents - here, axis=1) <= reach + rule.radii[level.kind[rows]]]
     clearance = min(clearance, (reach - float(rule.radii.max())) * per)
-    motif = motif_of(obj)
     found = None
     for kind in rule.kinds:
         for mirror in (False, True):
@@ -2392,9 +2404,24 @@ def inside_bar(obj, world, faces, below, level, centers, d):
                 hits = np.flatnonzero(least >= 0.0)
                 if len(hits) and found is None:
                     found = bool(motif.edges[kind][which[hits[0] % len(which)]])
-    if found is None:
-        return None, clearance
-    return (outline_color(obj) if found else level_color(obj, d, 1.0)), clearance
+    return found, clearance
+
+
+def bar_given(level, rule, motif, f, here, per, clearance):
+    """bar_at()'s question as the core's bar_at() takes it (Rust: inside.rs), plain data: the level's tiles as arrays,
+    face f and the point on it, per and clearance, the rule's turns, prototile middles and reaches and kinds, how far
+    round the point tiles are looked at, and the motif's bars per kind"""
+    whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
+    floats = lambda a: np.ascontiguousarray(a, dtype=np.float64).ravel()
+    bars = []
+    for kind in rule.kinds:
+        polygons, counts = motif.bars[kind]
+        bars.append((int(kind), floats(polygons), floats(motif.bars_reversed[kind][0]), int(polygons.shape[1]),
+                     whole(counts), whole(motif.edges[kind])))
+    reach = INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS
+    return (whole(level.face), floats(level.rel), whole(level.rot), whole(level.mirror), whole(level.kind), int(f),
+            (float(here[0]), float(here[1])), float(per), float(clearance), floats(rule.orient), floats(rule.middles),
+            floats(rule.radii), [int(kind) for kind in rule.kinds], reach, bars)
 
 
 def inside_cell(obj, world, faces, below, d):
