@@ -565,6 +565,13 @@ class Level:
         with np.errstate(over="ignore", invalid="ignore"):
             return (np.einsum("tsj,tj->ts", normals, points) - offsets).max(axis=1)
 
+    def __getstate__(self):
+        # (Its tiles kept in the core for the tint, level_tiles(), stay in this process: a build process doesn't ask,
+        # and the core's handle doesn't pickle)
+        state = dict(self.__dict__)
+        state.pop("_core_tiles", None)
+        return state
+
     def copy(self):
         """The same level for a build on another thread, which trims and re-roots what it's given: its own
         coefficients and roots (and what it's a copy of, for keep_copy())"""
@@ -1239,6 +1246,8 @@ def rebased(world, faces, level):
     fresh.window = scale * level.window
     fresh.face, fresh.kind, fresh.rot, fresh.mirror, fresh.coef, fresh.rel = (level.face, level.kind, level.rot,
                                                                               level.mirror, level.coef, level.rel)
+    if "_core_tiles" in level.__dict__:
+        fresh._core_tiles = level._core_tiles
     fresh.roots = {f: [r[0], None, 0.0, 0.0] for f, r in level.roots.items()}
     fresh.origin = origin_of(level)
     return fresh
@@ -2479,8 +2488,48 @@ def bar_at(level, rule, motif, f, here, per, clearance):
     """The bar of level's tiles on face f that a point (here: level units from the face's root) is in, as the core
     finds it (bar_at(), Rust: inside.rs: the tiles round the point, the point's signed distance inside each side of
     their bars): (whether it's an outline strip, or None if it's in none; the clearance, the least of clearance and
-    how far the point is from any of their bars' edges, times per: map units a level unit)"""
-    return _native.bar_at(*bar_given(level, rule, motif, f, here, per, clearance))
+    how far the point is from any of their bars' edges, times per: map units a level unit). From the level's tiles
+    kept in the core (level_tiles(): an ask looks only at those round the point), else handed over whole."""
+    tiles = level_tiles(level, rule)
+    if tiles is None:
+        return _native.bar_at(*bar_given(level, rule, motif, f, here, per, clearance))
+    return _native.bar_at_tiles(tiles, int(f), (float(here[0]), float(here[1])), float(per), float(clearance),
+                                [int(kind) for kind in rule.kinds], bars_by_kind(motif, rule))
+
+
+def level_tiles(level, rule):
+    """A level's tiles kept in the core with their middles in a grid by face (LevelTiles, Rust: inside.rs's Index), made
+    once a level and kept on it while its tiles are the same (rebased() shares it; a pickled level leaves it behind,
+    Level.__getstate__()); None without a core that has it. Handed over whole for each ask, a giant level's tens of
+    thousands of tiles were a third of a millisecond an ask, and a walk down the giant levels after a loop asks some
+    twenty (giant_tint())."""
+    make = getattr(_native, "LevelTiles", None)
+    if make is None:
+        return None
+    kept = level.__dict__.get("_core_tiles")
+    if kept is None or kept[0] is not level.face:
+        whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
+        floats = lambda a: np.ascontiguousarray(a, dtype=np.float64).ravel()
+        tiles = make(whole(level.face), floats(level.rel), whole(level.rot), whole(level.mirror), whole(level.kind),
+                     floats(rule.orient), floats(rule.middles), floats(rule.radii),
+                     INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS)
+        kept = level._core_tiles = (level.face, tiles)
+    return kept[1]
+
+
+def bars_by_kind(motif, rule):
+    """A motif's bars per kind of the rule as the core's bar_at() takes them, made once and kept on it"""
+    kept = motif.__dict__.get("_core_bars")
+    if kept is None or kept[0] != list(rule.kinds):
+        whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
+        floats = lambda a: np.ascontiguousarray(a, dtype=np.float64).ravel()
+        bars = []
+        for kind in rule.kinds:
+            polygons, counts = motif.bars[kind]
+            bars.append((int(kind), floats(polygons), floats(motif.bars_reversed[kind][0]), int(polygons.shape[1]),
+                         whole(counts), whole(motif.edges[kind])))
+        kept = motif._core_bars = (list(rule.kinds), bars)
+    return kept[1]
 
 
 def bar_given(level, rule, motif, f, here, per, clearance):
@@ -2489,11 +2538,7 @@ def bar_given(level, rule, motif, f, here, per, clearance):
     round the point tiles are looked at, and the motif's bars per kind"""
     whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
     floats = lambda a: np.ascontiguousarray(a, dtype=np.float64).ravel()
-    bars = []
-    for kind in rule.kinds:
-        polygons, counts = motif.bars[kind]
-        bars.append((int(kind), floats(polygons), floats(motif.bars_reversed[kind][0]), int(polygons.shape[1]),
-                     whole(counts), whole(motif.edges[kind])))
+    bars = bars_by_kind(motif, rule)
     reach = INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS
     return (whole(level.face), floats(level.rel), whole(level.rot), whole(level.mirror), whole(level.kind), int(f),
             (float(here[0]), float(here[1])), float(per), float(clearance), floats(rule.orient), floats(rule.middles),
