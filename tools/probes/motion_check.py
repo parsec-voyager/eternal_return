@@ -1,5 +1,6 @@
 """Flight harness probe (tools/flight_sim.py --probe): the drone's motion (schedule.Motion and its Costs) held to the
-bit against the core's (eternal_return_core's Motion, Rust: motion.rs), call by call in flight (MOTION lines). Every
+bit against the core's (eternal_return_core's Motion, Rust: motion.rs; a core after 0.20.0), call by call in
+flight (MOTION lines). Every
 Motion the add-on makes gets a twin in the core, and every call to it is made of the twin too, with the same
 arguments: velocity() (with where the last point's world's map is in this one when a loop or a recenter made the
 world anew: the add-on's transform, as velocity() itself asks it), wait(), travel(), took(), and the costs' guess()
