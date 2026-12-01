@@ -2276,10 +2276,12 @@ def giant_tint(obj, world, faces, below, st, top, foot, sight):
     as long as the sight round the drone stays clear of that level's bars' edges. Deep only (giant levels are only
     ever deep).
 
-    The walk's answer is kept whole too (st.giant_walk: top, the color, the level it's from, and a Drawn round the
-    foot for as far as every answer it went by holds), so a tick asks once however deep the map is: with the drone
-    over no bar at all, the walk goes by every giant level there is, 1.4 more of them every loop down, and every tick
-    took longer than the last."""
+    The walk's answer is kept whole too (st.giant_walk: top, the color, the level it's from, a Drawn round the foot for
+    as far as every answer it went by holds, and those levels, Walked), so a tick asks once however deep the map is:
+    with the drone over no bar at all, the walk goes by every giant level there is, 1.4 more of them every loop down,
+    and every tick took longer than the last. When that lapses (or after a loop), the levels it went by whose answers
+    still hold are answered from Walked's arrays, all at once, and only the rest asked one by one: over no bar on the
+    endless Penrose plane, some 970 levels asked one at a time took 8 ms."""
     if world.n < FLOAT_N or top <= 0:
         return None
     text = world.text()
@@ -2293,17 +2295,35 @@ def giant_tint(obj, world, faces, below, st, top, foot, sight):
         # Deeper: only the levels new to the giant ones are asked (a finer one's bar wins), the rest answered as before
         if walk[0] < top:
             stop = walk[0]
-    else:
-        walk = None
+    kept = None if walk is None else walk[4]
+    # (A walk cut short leaves none: the answers it went by may be new)
+    st.giant_walk = None
+    hold = None
+    if kept is not None and not stop:
+        hold, lefts = kept.holding(world, text, foot, sight)
+        loose = np.flatnonzero(~hold)
+    walked = Walked(text)
     centers = [None]
     room = math.inf
-    color, source = None, None
-    for d in range(top - 1, stop - 1, -1):
+    color, source, found_last = None, None, False
+    d = top - 1
+    while d >= stop:
+        i = -1 if hold is None else kept.first - d
+        if 0 <= i < len(hold) and hold[i]:
+            # Down to the next level whose answer may not hold, all at once
+            k = np.searchsorted(loose, i)
+            j = int(loose[k]) if k < len(loose) else len(hold)
+            room = min(room, float(lefts[i:j].min()))
+            walked.take(kept, i, j)
+            d -= j - i
+            continue
         found, left = giant_answer(obj, world, faces, below, st, d, foot, sight, centers)
         room = min(room, left)
+        walked.add(world, st.giant[d][1])
         if found is not None:
-            color, source = found, d
+            color, source, found_last = found, d, True
             break
+        d -= 1
     else:
         if stop:
             # No bar among the new ones: the kept walk's answer, for as far as that still holds
@@ -2312,10 +2332,84 @@ def giant_tint(obj, world, faces, below, st, top, foot, sight):
                 left = scale * walk[3].window - float(np.linalg.norm(offset + scale * walk[3].center - foot)) - sight
             room = min(room, left if math.isfinite(left) else 0.0)
             color, source = walk[1], walk[2]
+            if kept is not None and kept.first == stop - 1:
+                walked.take(kept.placed(world, text), 0, len(kept.answers))
+                found_last = kept.found_last
     if not math.isfinite(room):
         room = 0.0
-    st.giant_walk = (top, color, source, Drawn(text, world.n, foot.copy(), sight + max(room, 0.0), 1.0))
+    st.giant_walk = (top, color, source, Drawn(text, world.n, foot.copy(), sight + max(room, 0.0), 1.0),
+                     walked.done(top - 1, found_last))
     return color
+
+
+class Walked:
+    """The giant levels a giant_tint() walk went by, finest (first) down one by one: their answers' Drawns (where each
+    was worked out, in its own world), and as arrays their centers and windows there and their places and reaches in
+    one world's map (text), as placed_at() works them out, and whether the last is the level the walk's color is
+    from. Made by add() and take(), then done()."""
+
+    def __init__(self, text):
+        self.text = text
+        self.answers = []
+        self._rows, self._pieces = [], []
+
+    def add(self, world, answer):
+        """One more level, from its answer's Drawn"""
+        place, reach = placed_at(world, self.text, answer)
+        self.answers.append(answer)
+        self._rows.append((answer.center, answer.window, place, reach))
+
+    def take(self, other, i, j):
+        """Another walk's levels i up to j, placed in this one's world (other.placed())"""
+        self._flush()
+        self.answers.extend(other.answers[i:j])
+        self._pieces.append((other.centers[i:j], other.windows[i:j], other.places[i:j], other.reaches[i:j]))
+
+    def _flush(self):
+        if self._rows:
+            centers, windows, places, reaches = zip(*self._rows)
+            self._pieces.append((np.array(centers, dtype=float).reshape(-1, 3), np.array(windows, dtype=float),
+                                 np.array(places, dtype=float).reshape(-1, 3), np.array(reaches, dtype=float)))
+            self._rows = []
+
+    def done(self, first, found_last):
+        """The walk went from level first down; found_last: its last level is the one its color is from"""
+        self._flush()
+        self.centers, self.windows, self.places, self.reaches = (np.concatenate(parts) for parts in zip(*self._pieces))
+        self.first, self.found_last = first, found_last
+        del self._rows, self._pieces
+        return self
+
+    def placed(self, world, text):
+        """Itself with its levels placed in this world's map: as placed_at() places each, one world's levels at a
+        time (the same numbers, the same arithmetic)"""
+        if self.text != text:
+            places, reaches = np.empty((len(self.answers), 3)), np.empty(len(self.answers))
+            made = {}
+            for i, answer in enumerate(self.answers):
+                made.setdefault(answer.world_text, []).append(i)
+            with np.errstate(over="ignore", invalid="ignore"):
+                for rows in made.values():
+                    offset, scale = surface.transform(world, text, self.answers[rows[0]])
+                    rows = np.asarray(rows)
+                    places[rows] = offset + scale * self.centers[rows]
+                    reaches[rows] = scale * self.windows[rows]
+            self.text, self.places, self.reaches = text, places, reaches
+        return self
+
+    def holding(self, world, text, foot, sight):
+        """For each level: whether its answer would hold, with no bar, for a walk from foot (the sight round foot clear
+        of its edges as covers() finds, with room to spare for the different rounding of math.dist()), and how far it
+        reaches past the sight (giant_answer()'s: the same arithmetic, so the same numbers)"""
+        self.placed(world, text)
+        with np.errstate(over="ignore", invalid="ignore"):
+            gap = self.places - np.asarray(foot, dtype=float)
+            far = np.sqrt(gap[:, 0] * gap[:, 0] + gap[:, 1] * gap[:, 1] + gap[:, 2] * gap[:, 2])
+            left = self.reaches - far - sight
+            hold = np.isfinite(far) & (far * (1.0 + 1e-12) + 1e-150 + sight <= self.reaches)
+        if self.found_last:
+            hold[-1] = False
+        return hold, np.where(np.isfinite(left), left, 0.0)
 
 
 def giant_answer(obj, world, faces, below, st, d, foot, sight, centers):
