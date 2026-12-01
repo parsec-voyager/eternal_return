@@ -6,14 +6,18 @@
 #
 #     tools/missing_pairs.sh <out dir> <base tree> <changed tree> <map.blend> <plan.json>
 #     RUNS=8 SPIKE=10 CORE=<folder> tools/missing_pairs.sh ...   (CORE: an eternal_return_core unpacked there, both sides)
+#     BASE_CORE=<folder> CORE=<folder> tools/missing_pairs.sh ...  (the base on one core, the change on another: a change
+#                                                                    to the core and the add-on, against the core shipped)
 #
 # A tree is a checkout of this repo (git worktree add <dir> <commit>). One line a flight; the counts at the end.
 set -u
 out=${1:A}; base=${2:A}; changed=${3:A}; map=${4:A}; plan=${5:A}
 runs=${RUNS:-8}; spike=${SPIKE:-10}
 BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
-core=(); system=()
-if [[ -n ${CORE:-} ]]; then core=(env PYTHONPATH=${CORE:A}); system=(--python-use-system-env); fi
+typeset -A cores
+cores=(base "${BASE_CORE:-${CORE:-}}" changed "${CORE:-}")
+system=()
+if [[ -n ${CORE:-}${BASE_CORE:-} ]]; then system=(--python-use-system-env); fi
 caffeinate -i -w $$ &!
 mkdir -p $out
 typeset -A spikes
@@ -21,6 +25,8 @@ spikes=(base 0 changed 0)
 for k in $(seq $runs); do
     for side in base changed; do
         tree=${(P)side}
+        core=()
+        [[ -n $cores[$side] ]] && core=(env PYTHONPATH=${cores[$side]:A})
         # Flown only with the machine quiet enough (realtime numbers are the machine's as much as the code's)
         until sysctl -n vm.loadavg | awk '{exit !($2 < 3.0)}'; do sleep 10; done
         flight=$out/${side}_$k
