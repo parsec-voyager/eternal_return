@@ -1223,11 +1223,14 @@ def cut_levels(world, faces, below, parents, cuts, center, centers_window):
 
 
 def rebased(world, faces, level):
-    """A kept level with its map places worked out in this world (its tiles and roots are the same)"""
+    """A kept level with its map places worked out in this world (its tiles and roots are the same: the tiles' arrays
+    shared, as copy()'s are, their places in level units too, not worked out again from their coefficients, a third
+    of a millisecond for a giant level's thousands of tiles at every loop)"""
     offset, scale = surface.transform(world, world.text(), level)
     fresh = Level(level.d, world, offset + scale * level.center, level.rule)
     fresh.window = scale * level.window
-    fresh.set_tiles(level.face, level.kind, level.rot, level.mirror, level.coef)
+    fresh.face, fresh.kind, fresh.rot, fresh.mirror, fresh.coef, fresh.rel = (level.face, level.kind, level.rot,
+                                                                              level.mirror, level.coef, level.rel)
     fresh.roots = {f: [r[0], None, 0.0, 0.0] for f, r in level.roots.items()}
     fresh.origin = origin_of(level)
     return fresh
