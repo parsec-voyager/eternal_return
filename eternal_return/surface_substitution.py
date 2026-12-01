@@ -3045,9 +3045,72 @@ built_level.builds_apart = True
 
 def built_from_cells(world, faces, d, motifs, coarse, foot, center, reach, camera, outline_within, height, below):
     """built_from_tiles() of a square map's cells (periodic(): cut anew, nothing kept), in a build process of its own
-    (background.call())"""
+    (background.call()): all in one by the core where it can (core_cells_floor())"""
+    built = core_cells_floor(world, faces, d, motifs, coarse, foot, center, reach, camera, outline_within, height)
+    if built is not None:
+        return built
     return built_from_tiles(None, world, faces, d, motifs, coarse, foot, center, reach, camera, outline_within, height,
                             below)
+
+
+def core_cells_floor(world, faces, d, motifs, coarse, foot, center, reach, camera, outline_within, height):
+    """built_from_cells() as one call to the core (Rust: cells.rs floor(): the walk of surface_cells.tiles(), a coarse
+    level's faces re-rooted as built_level() re-roots them, its bars as level_bars() builds them and their cut near the
+    camera, without Python's lock), as built_level() answers: (corners from center, float32; the record; no level,
+    which nothing keeps for cells). None where it can't: no core with it, a flat chart (whose bars are numpy's here),
+    or cells it left."""
+    native = getattr(_native, "cells_floor", None)
+    top = world.topology
+    chart = top.chart
+    if native is None or chart.flat_cells:
+        return None
+    core, mesh, handle = chart.core(), top.core_mesh(), world.core()
+    if core is None or mesh is None or handle is None:
+        return None
+    from . import surface_cells
+    rule = faces.rule
+    M = world.across(d)
+    center = np.asarray(center, dtype=float)
+    below = surface.Below(world, center)
+    u, v = below.cell_place(d)
+    start = (below.face, *surface.nearest_point(top._sides[below.face], u, v, M))
+    floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+    outlined, cores = motifs
+
+    def bars(motif):
+        # Every kind's (a cell is never mirrored): the core looks up those its cells are
+        out = []
+        for kind in rule.kinds:
+            polygons, counts, codes, flat, _middles, _by_size = motif_bars(motif, int(kind), False)
+            out.append((int(kind), False, floats(polygons), np.ascontiguousarray(counts, dtype=np.int64),
+                        np.ascontiguousarray(codes, dtype=np.int8), int(polygons.shape[1]),
+                        float(bar_span(motif, int(kind), False)), np.ascontiguousarray(outermost(flat), dtype=np.int64)))
+        return out
+
+    near = height < outline_within
+    cut_for = height * SPLIT_AHEAD
+    scale = world.rho * rule.shrink_float(d, world.n)
+    asked = (mesh, handle, core, M, float(scale), tuple(center.tolist()), float(reach * (BOX_CORNER if coarse else 1.0)),
+             surface_cells.CELL_REACH, start, bool(coarse), COARSE_COEF, floats(faces.sigma), floats(faces.sigma_hi),
+             floats(chart.bend_norms()), [int(k) for k in rule.kinds], floats(rule.orient), floats(rule.middles),
+             floats(rule.radii), float(rule.shrink_float(d)), 1 / world.N, bars(outlined),
+             None if cores is outlined else bars(cores), float(reach), reach * COVER_SHARE if coarse else None,
+             None if camera is None else tuple(float(c) for c in camera), float(outline_within if near else 0.0),
+             float(cut_for), (BAR_FLATNESS, surface.PUSH_SHARE, PUSH_STEP, surface.PUSH_LEAST_HEIGHT,
+                              math.sin(surface.PUSH_LEAST_ANGLE), SPLIT_AHEAD),
+             tuple(float(c) for c in (camera if camera is not None else foot)), SPLIT_TILE * height, tiling.SPLIT_RATIO)
+    try:
+        corners, sizes, edges, lift, split, cover, bends, left = chart._core_ask(core, lambda: native(*asked))
+    except (ValueError, OverflowError):
+        return None
+    if len(left):
+        return None
+    sizes, edges = np.frombuffer(sizes, dtype=np.int64), np.frombuffer(edges, dtype=np.int8)
+    record = Drawn(world.text(), world.n, center.copy(), reach, 1.0, cover, edges, coarse,
+                   np.array(camera, dtype=float) if near else None, cut_for if split else None,
+                   empty=coarse and not len(sizes), sizes=sizes, holds=holds(world, height, lift),
+                   urgent=height / STALE_HEIGHT if bends else None)
+    return np.frombuffer(corners, dtype=np.float32).reshape(-1, 3), record, None
 
 
 built_from_cells.builds_apart = True
