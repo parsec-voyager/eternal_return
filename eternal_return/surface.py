@@ -1345,24 +1345,15 @@ class Below:
         start = (self.face, *nearest_point(world.topology._sides[self.face], u, v, world.N))
         return Below(world, p, start)
 
-    def nearest_lattice(self, level):
-        """The point of the level's lattice nearest it, in its face's parameters: (I, J, M)"""
-        M = self.world.across(level)
-        u, v = self.cell_place(level)
-        I, J = nearest_point(self.world.topology._sides[self.face], u, v, M)
-        return I, J, M
-
-    def lattice_key(self, level):
-        """That point's key (Topology.key()), without its exact place (lattice_point()), most of the work: on a smooth
-        chart some 50 us, and the 3D frames' builds ask a few times a tick only which point they're round"""
-        return self.world.topology.key(self.face, *self.nearest_lattice(level))
-
     def lattice_point(self, level):
         """The point of the level's lattice nearest it (in its face's parameters), and that one's offset from the
         anchor's point in units: (key, offset)"""
-        I, J, M = self.nearest_lattice(level)
+        M = self.world.across(level)
+        u, v = self.cell_place(level)
         top = self.world.topology
-        return top.key(self.face, I, J, M), self.world.units(top.point(self.face, I, J, M))
+        I, J = nearest_point(top._sides[self.face], u, v, M)
+        key = top.key(self.face, I, J, M)
+        return key, self.world.units(top.point(self.face, I, J, M))
 
 
 # ----- the map's object -----
@@ -2855,7 +2846,7 @@ class MeshLattice:
         return below_of(obj, world, q)
 
     def center(self, world, below, level):
-        return below.lattice_key(level)
+        return below.lattice_point(level)[0]
 
     def ground(self, obj, world, camera, q):
         """What a level's center is measured from: the point of the surface below the camera (map units). Not the
