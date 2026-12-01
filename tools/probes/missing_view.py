@@ -17,8 +17,10 @@ With MISSING_WHY (a share of the view, e.g. 0.04), a sample missing that much sa
 are (WHY lines): the settled picture rendered again with each kind hidden in turn (floor levels, 3D frames' instanced
 levels, giant levels), then each object of a kind holding over a tenth of them, each with how its live build stood: a
 frames level's distance from the drone in its cells against its reach, its cells in drone heights and whether a build
-for it was waiting or running on a worker (and since when); a giant level's window, how far the view had outgrown it.
-Some 0.3 s a render, a few dozen at such a sample."""
+for it was waiting or running on a worker (and since when); a giant level's window, how far the view had outgrown it;
+a floor level's: drawn (the camera's distance from its window's middle, in windows, and the world n it was built
+for), a build of it waiting or running on a worker (since when, coarse or plain), built and not yet written, or none
+asked. Some 0.3 s a render, a few dozen at such a sample."""
 
 import importlib
 import math
@@ -131,6 +133,10 @@ def live_builds(m, maps, parts, bg, package):
     clip = importlib.import_module(package + ".sphere").drone_clip_end()
     notes, heads = {}, []
     now = time.perf_counter()
+    ss = importlib.import_module(package + ".surface_substitution")
+    surface = importlib.import_module(package + ".surface")
+    for obj in maps:
+        floor_notes(obj, ss, surface, parts, bg, m, notes, now)
     for obj in maps:
         state = parts._maps.get(obj.name)
         if state is None or state.boundary is None:
@@ -159,7 +165,8 @@ def live_builds(m, maps, parts, bg, package):
                 continue
             level = int(level)
             key = (owner, level)
-            job = "running" if bg.running(key) else "waiting" if bg.pending(key) else "none"
+            job = ("running" if bg.running(key) else "waiting" if bg.pending(key) else "finished, not yet taken"
+                   if key in bg._results else "none")
             asked = state.asked.get(level)
             if asked is not None:
                 job += f", asked {now - asked:.2f} s ago"
@@ -172,6 +179,40 @@ def live_builds(m, maps, parts, bg, package):
             notes[("frames", level)] = (f"live: {built.away((ground - offset) / scale):.1f} of {built.radius:.0f} "
                                         f"cells out, cells {cell / h:.2g} h; job {job}")
     return notes, heads
+
+
+def floor_notes(obj, ss, surface, parts, bg, m, notes, now):
+    """How each of a map's floor levels stood live (notes: ("floor", d) -> a note): drawn, a build waiting or running,
+    built and not yet written, or none asked"""
+    st = ss._states.get(obj.name)
+    if st is None:
+        return
+    lattice = parts.lattice_of(obj) if parts.is_parts(obj) else None
+    world = surface.world_of(obj)
+    text = world.text()
+    camera = None
+    if lattice is not None:
+        camera, _q, _h = lattice.camera(obj, world, m.drone_camera.matrix_world.translation)
+    for d in sorted(set(st.drawn) | set(st.jobs) | set(st.ready)):
+        bits = []
+        entry = st.drawn.get(d)
+        if entry is not None:
+            record = entry[1]
+            where = ""
+            if camera is not None:
+                _text, center, _camera, scale = ss.placed(world, text, record)
+                reach = max(float(record.window) * float(scale), 1e-300)
+                where = f" {float(np.linalg.norm(np.asarray(camera) - np.asarray(center))) / reach:.2f} windows out,"
+            bits.append(f"drawn{where} built at n {record.n} (now {world.n}){' coarse' if record.coarse else ''}")
+        job = st.jobs.get(d)
+        if job is not None:
+            key = (obj.name, d)
+            stage = ("running" if bg.running(key) else "waiting" if bg.pending(key) else "finished, not yet taken"
+                     if key in bg._results else "asked, none under way")
+            bits.append(f"build {stage} {now - job[0]:.2f} s{' coarse' if job[4] else ''}")
+        if d in st.ready:
+            bits.append("built, not yet written")
+        notes[("floor", d)] = "live: " + ", ".join(bits)
 
 
 def why(scene, maps, parts, ss, live, settled, out, number, stood, before, after):
