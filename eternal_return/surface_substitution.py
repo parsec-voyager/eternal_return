@@ -2369,42 +2369,11 @@ def inside_bar(obj, world, faces, below, level, centers, d):
 
 
 def bar_at(level, rule, motif, f, here, per, clearance):
-    """The bar of level's tiles on face f that a point (here: level units from the face's root) is in: (whether it's an
-    outline strip, or None if it's in none; the clearance, the least of clearance and how far the point is from any of
-    their bars' edges, times per: map units a level unit)"""
-    rows = np.flatnonzero(level.face == f)
-    if not len(rows):
-        return None, clearance
-    # Only the tiles round the point (level units): further bars are at least that far, which caps the clearance
-    turn = rule.orient[level.rot[rows].astype(np.int64), level.mirror[rows].astype(np.int64)]
-    cents = level.rel[rows] + np.einsum("tij,tj->ti", turn, rule.middles[level.kind[rows]])
-    reach = INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS
-    rows = rows[np.linalg.norm(cents - here, axis=1) <= reach + rule.radii[level.kind[rows]]]
-    clearance = min(clearance, (reach - float(rule.radii.max())) * per)
-    found = None
-    for kind in rule.kinds:
-        for mirror in (False, True):
-            sel = rows[(level.kind[rows] == kind) & (level.mirror[rows] == mirror)]
-            polygons, counts = (motif.bars_reversed if mirror else motif.bars)[kind]
-            if not len(sel) or not len(polygons):
-                continue
-            turns = rule.orient[level.rot[sel].astype(np.int64), int(mirror)]
-            for size in np.unique(counts).tolist():
-                which = np.flatnonzero(counts == size)
-                c = (np.einsum("tij,pkj->tpki", turns, polygons[which, :size]) + level.rel[sel][:, None, None, :]
-                     - here).reshape(-1, size, 2)
-                e = np.roll(c, -1, axis=1) - c
-                # Signed distance inside each side (counterclockwise polygons; mirrored ones are listed reversed)
-                inside = (e[..., 0] * -c[..., 1] - e[..., 1] * -c[..., 0]) / np.maximum(np.hypot(e[..., 0], e[..., 1]),
-                                                                                       1e-300)
-                least = inside.min(axis=1)
-                # Inside, the least is the distance to its edge; outside, the most a side is passed by bounds the
-                # distance to it from below (it's convex)
-                clearance = min(clearance, float(np.abs(least).min()) * per)
-                hits = np.flatnonzero(least >= 0.0)
-                if len(hits) and found is None:
-                    found = bool(motif.edges[kind][which[hits[0] % len(which)]])
-    return found, clearance
+    """The bar of level's tiles on face f that a point (here: level units from the face's root) is in, as the core
+    finds it (bar_at(), Rust: inside.rs: the tiles round the point, the point's signed distance inside each side of
+    their bars): (whether it's an outline strip, or None if it's in none; the clearance, the least of clearance and
+    how far the point is from any of their bars' edges, times per: map units a level unit)"""
+    return _native.bar_at(*bar_given(level, rule, motif, f, here, per, clearance))
 
 
 def bar_given(level, rule, motif, f, here, per, clearance):
