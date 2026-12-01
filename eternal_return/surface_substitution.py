@@ -964,6 +964,7 @@ class State:
         self.motion = schedule.motion_of(name)       # shared with the map's 3D parts
         self.tint = None             # the floor's tint as written (None: its own colors), and for which floor build
         self.tinted_floor = None
+        self.swept = False           # whether the map's level objects not in use have been emptied (FloorTick.finish())
         self.key = key
 
 
@@ -2485,6 +2486,7 @@ class FloorTick:
 
     def _take(self, obj, world, camera, below, clip_end, start):
         top = world.topology
+        self.freed = False           # a level let go this tick (finish() then empties its object)
         self.obj, self.world, self.camera, self.below = obj, world, camera, below
         self.faces = faces = faces_of(obj, top)
         self.st = st = state_of(obj, top)
@@ -2651,6 +2653,7 @@ class FloorTick:
                 self.build(d, shown, coarse, np.asarray(center), reach, wait=False, priority=priority, urgent=urgent)
             elif kind == "free":
                 del st.drawn[d]
+                self.freed = True
             else:
                 background.cancel((obj.name, d))
                 st.jobs.pop(d)
@@ -2701,6 +2704,7 @@ class FloorTick:
         # Free the levels not wanted, and their builds still waiting (all but the finest's)
         for d in [d for d in st.drawn if d not in wanted]:
             st.drawn.pop(d)
+            self.freed = True
         for d in [d for d in st.jobs if d not in wanted and d != finest]:
             background.cancel((obj.name, d))
             st.jobs.pop(d)
@@ -2737,10 +2741,14 @@ class FloorTick:
         with, which nothing here knows of), each level wanted placed, the giant levels' tint, and the levels pushed
         apart (finer on top)"""
         obj, st, world, text = self.obj, self.st, self.world, self.text
-        used = {o.name for o, _r in st.drawn.values() if o is not None}
-        for child in obj.children:
-            if child.get(LEVEL_KEY) == obj.name and child.name not in used and len(child.data.polygons):
-                tiling.write_mesh(child, np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 4)))
+        # (Only once a level's let go, or for a state new to the map: a level object only stops being used then, and
+        # a map's children are found by going through every object in the file)
+        if self.freed or not st.swept:
+            used = {o.name for o, _r in st.drawn.values() if o is not None}
+            for child in obj.children:
+                if child.get(LEVEL_KEY) == obj.name and child.name not in used and len(child.data.polygons):
+                    tiling.write_mesh(child, np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 4)))
+            st.swept = True
         for d, _shown, _coarse in wanted:
             level_obj, record = st.drawn.get(d, (None, None))
             if level_obj is not None:
