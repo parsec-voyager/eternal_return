@@ -995,19 +995,15 @@ class SubstitutionLattice(surface.MeshLattice):
 
     @staticmethod
     def giant_kept(world, faces, st, d, foot, window):
-        """giant_tiles()'s part that reads and changes the map's kept levels, done in the tick: (its kept tiles for
-        the window if they're still good, else None; the kept level, this world's, to cut them from: trimmed())"""
-        text = world.text()
+        """giant_tiles()'s part that reads the map's kept levels, done in the tick: (its kept tiles for the window if
+        they're still good, else None; the kept level to cut them from: trimmed()), either in the world it was kept
+        in: the job puts them in this one (giant_levels_pieces()). Put in it here, every level of a giant window build
+        after a loop, some 480 at a time on the endless Penrose plane, took 10 ms of a tick."""
         kept = st.levels[d]
-        if kept.world_text != text:
-            kept = st.levels[d] = SS.rebased(world, faces, kept)
         found = st.giant_tiles.get(d)
-        if found is not None and found[0] is SS.origin_of(kept) and SS.covers(world, text, found[1], foot, window):
-            tiles = found[1]
-            if tiles.world_text != text:
-                tiles = SS.rebased(world, faces, tiles)
-                st.giant_tiles[d] = (found[0], tiles)
-            return tiles, kept
+        if found is not None and found[0] is SS.origin_of(kept) and SS.covers(world, world.text(), found[1], foot,
+                                                                              window):
+            return found[1], kept
         return None, kept
 
     @staticmethod
@@ -1078,10 +1074,14 @@ class SubstitutionLattice(surface.MeshLattice):
 def giant_levels_pieces(world, faces, st, levels_kept, below, foot, camera, camera_point, windows, settings, shape,
                         phases, h):
     """SubstitutionLattice.add_levels_job()'s job on the worker thread: each level's tiles cut from its kept level
-    where the tick hadn't them (levels_kept: (level, its tiles or None, its kept level, its cells' size)), then their
-    pieces in a build process (levels_pieces())"""
-    level_tiles = [(d, SS.for_build(found if found is not None else
-                                    SubstitutionLattice.trimmed(world, faces, st, d, kept, below, foot, windows[d])),
+    where the tick hadn't them (levels_kept: (level, its tiles or None, its kept level, its cells' size), in the
+    worlds they were kept in: put in this one here, rebased()), then their pieces in a build process
+    (levels_pieces())"""
+    text = world.text()
+    here = lambda level: level if level.world_text == text else SS.rebased(world, faces, level)
+    level_tiles = [(d, SS.for_build(here(found) if found is not None else
+                                    SubstitutionLattice.trimmed(world, faces, st, d, here(kept), below, foot,
+                                                                windows[d])),
                     size) for d, found, kept, size in levels_kept]
     return background.call(levels_pieces, world, faces, level_tiles, foot, camera, camera_point, windows, settings,
                            shape, phases, h)
