@@ -287,7 +287,9 @@ def write_mesh(obj, corners, sizes, colors, normals=None, convex=False):
         if edges is not None:
             mesh.attributes[".edge_verts"].data.foreach_set("value", edges)
             mesh.attributes[".corner_edge"].data.foreach_set("value", corner_edge)
-    mesh.polygons.foreach_set("loop_start", np.asarray(face_starts, dtype=np.int32))
+    # As a memoryview: given a numpy array, polygons' foreach_set takes it number by number (3.9 ms for a floor level of
+    # 84,000 faces, against 1.5); the attributes' take numpy's as fast either way
+    mesh.polygons.foreach_set("loop_start", memoryview(np.ascontiguousarray(face_starts, dtype=np.int32)))
     attribute = mesh.color_attributes.get("Col") or mesh.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
     if count:
         colors = np.repeat(np.asarray(colors, dtype=np.float32).reshape(-1, 4), sizes, axis=0)
