@@ -992,8 +992,16 @@ def forget():
 
 def covers(world, text, record, center, window):
     """Whether something built for record's world, window and center (Level, Drawn) covers window around center (map
-    units, this world: an array or a tuple). Its place here is kept on it as plain floats until the world changes
-    (asked of every level twice a tick)."""
+    units, this world: an array or a tuple)"""
+    place, reach = placed_at(world, text, record)
+    with np.errstate(over="ignore", invalid="ignore"):
+        return bool(math.dist(place, tuple(center)) + window <= reach)
+
+
+def placed_at(world, text, record):
+    """Where something built for record's world (Level, Drawn) is in this world's map, as plain floats: (its middle,
+    how far its window reaches), kept on it until the world changes (asked of every level twice a tick, and of every
+    giant level an endless plane's tint walks down, some 1,000)"""
     at = record.__dict__.get("_at")
     if at is None or at[0] != text:
         offset, scale = surface.transform(world, text, record)
@@ -1005,8 +1013,7 @@ def covers(world, text, record, center, window):
         # Its window was cut since (keep_near()): the same place, a new reach
         _offset, scale = surface.transform(world, text, record)
         at = record._at = (text, at[1], float(scale * record.window), record.window)
-    with np.errstate(over="ignore", invalid="ignore"):
-        return bool(math.dist(at[1], tuple(center)) + window <= at[2])
+    return at[1], at[2]
 
 
 # kept_levels() asks this many levels coarser than the finest by default (each tick, whether each covers)
@@ -2334,9 +2341,11 @@ def giant_answer(obj, world, faces, below, st, d, foot, sight, centers):
                     level = st.levels[d] = rebased(world, faces, level)
             found, clearance = inside_bar(obj, world, faces, below, level, centers[0], d)
         answer = st.giant[d] = (found, Drawn(text, world.n, foot.copy(), clearance, 1.0))
-    offset, scale = surface.transform(world, text, answer[1])
-    with np.errstate(over="ignore", invalid="ignore"):
-        left = scale * answer[1].window - float(np.linalg.norm(offset + scale * answer[1].center - foot)) - sight
+    # How far its window still reaches past the sight: from its place as plain floats (placed_at()), the distance as
+    # numpy's norm sums it (the squares left to right)
+    place, reach = placed_at(world, text, answer[1])
+    gap = [place[k] - float(foot[k]) for k in range(3)]
+    left = reach - math.sqrt(gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]) - sight
     return answer[0], (left if math.isfinite(left) else 0.0)
 
 
