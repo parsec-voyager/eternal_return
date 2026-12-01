@@ -71,7 +71,6 @@ def main():
                "counts": ints(counts), "edges": ints(motif.edges[kind]), "paints": ints(motif.paints[kind])}
               for kind, (polygons, counts) in motif.bars.items()]
     floor_color, outline_color, share, palette, paints = ss.colors_of(obj)
-    camera_obj = obj.scene_camera if hasattr(obj, "scene_camera") else None
     camera_obj = bpy.context.scene.camera or bpy.data.objects.get("Drone_Camera")
     camera = surface.map_point(obj, camera_obj.matrix_world.translation) if camera_obj is not None else None
     fade = list(ss.setting(obj, "fade") or [])[:2]
@@ -106,7 +105,7 @@ def main():
                          math.sin(surface.PUSH_LEAST_ANGLE), ss.SPLIT_AHEAD],
             "split_ahead": ss.SPLIT_AHEAD, "split_tile": ss.SPLIT_TILE, "split_ratio": tiling.SPLIT_RATIO,
             "stale_height": ss.STALE_HEIGHT, "push_step": float(ss.PUSH_STEP),
-            "clip_start": float(bpy.context.scene.drone_rig.camera.data.clip_start) if hasattr(bpy.context.scene, "drone_rig") and bpy.context.scene.drone_rig.camera else 0.5,
+            "recenter_units": surface.RECENTER_UNITS, "recenter_heights": surface.RECENTER_HEIGHTS,
         },
         "camera": None if camera is None else floats(camera),
     }
