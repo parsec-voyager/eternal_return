@@ -115,4 +115,4 @@ The brake is very handy when flying in zero gravity. When the brake is active, i
 
 ### License
 
-Eternal Return is free software under the GNU General Public License, version 3 or later (LICENSE). The Eternal Return core it flies on is MIT licensed. The drone sounds are the add-on's own, synthesized by tools/make_sounds.py, which makes them again.
+Eternal Return is free software under the GNU General Public License, version 3 or later (LICENSE), as Blender add-ons are: they run on Blender's Python API, which is covered by Blender's own GPL. The Eternal Return core it flies on is MIT licensed. The drone sounds are the add-on's own, synthesized by tools/make_sounds.py, which makes them again.
