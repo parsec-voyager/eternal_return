@@ -131,18 +131,19 @@ def main():
         "order": list(entries),
         "colors": {"outline": OUTLINE, "background": BACKGROUND},
         "camera": None if camera is None else list(camera.matrix_world.translation),
-        "flight": export_common.flight(mathutils.Matrix.Identity(4)),
+        "scene": export_common.scene_settings(),
+        "rig": export_common.rig(mathutils.Matrix.Identity(4)),
         "configs": export_common.configs(mathutils.Matrix.Identity(4)),
         "sky": export_common.sky(mathutils.Matrix.Identity(4)),
         "selected": chosen,
     }
     if start is not None and look is not None:
         data["camera"] = list(start)
-        data["flight"]["camera_rotation"] = list((look - start).to_track_quat("-Z", "Y"))
+        data["rig"]["camera_rotation"] = list((look - start).to_track_quat("-Z", "Y"))
     if drone_scale is not None:
-        data["flight"]["drone_scale"] = drone_scale
+        data["rig"]["drone_scale"] = drone_scale
     if auto_scale:
-        data["flight"]["features"]["auto_scale"] = True
+        data["scene"]["control_settings"]["auto_scale"] = True
     with open(os.path.join(folder, name + ".scene.json"), "w") as f:
         json.dump(data, f)
     print(f"EXPORT {name}: {len(objects)} objects, {len(triangles)} triangles, {os.path.getsize(glb)} bytes of glTF")

@@ -1,6 +1,7 @@
-"""What tools/export_map.py and tools/export_scene.py write alike: the scene's flight, as the core flies it, with the
-selected object's scaling config applied first (as the add-on applies it when the drone clicks the object), and its
-sky."""
+"""What tools/export_map.py and tools/export_scene.py write alike: the scene's settings groups (by the add-on's own
+names, with the selected object's scaling config applied first, as the add-on applies it when the drone clicks the
+object), its drone rig, its scaling configs and its sky. A host derives its flight from the settings (Godot's
+map.rs flight_of())."""
 
 import importlib
 import json
@@ -41,29 +42,6 @@ def apply_scaling_config(obj):
             print(f"EXPORT {message}")
 
     addon("flight").FlightFeatures.set_scaling_config(Printer(), config, obj.name)
-
-
-def split_axes(settings, prefix, frame):
-    """Auto scale's or tidal lock's Split Axes (prefix), whole, so a scaling config can change any one key of it: on or
-    off, which of X, Y and Z are on, and the rotation of those axes in the frame's axes (a quaternion w, x, y, z)"""
-    rotation = frame.to_3x3().normalized().transposed() @ mathutils.Euler(getattr(settings, f"{prefix}_rotation")).to_matrix()
-    return {"split": bool(getattr(settings, f"{prefix}_split_axes")),
-            "axes": [bool(getattr(settings, f"{prefix}_{axis}")) for axis in "xyz"],
-            "rotation": list(rotation.to_quaternion())}
-
-
-def wrap(scene, frame):
-    """Wrap's settings, whole, so a scaling config can change any one key of them: on or off, Split Axes and each
-    axis's on and range, the one range without it, the ranges' rotation (the frame's axes), and the Pivot (on or off,
-    in the frame, in the scene's current coordinates: Keep Drone at Origin's moves taken off)"""
-    settings = scene.control_settings
-    rotation = frame.to_3x3().normalized().transposed() @ mathutils.Euler(settings.wrap_rotation).to_matrix()
-    world = mathutils.Vector(settings.wrap_pivot) - mathutils.Vector(scene.drone_rig.world_offset)
-    return {"on": bool(settings.wrap), "split": bool(settings.wrap_split_axes), "range": list(settings.wrap_range),
-            "split_axes": [bool(getattr(settings, f"wrap_split_axes_{axis}")) for axis in "xyz"],
-            "ranges": [list(getattr(settings, f"wrap_range_{axis}")) for axis in "xyz"],
-            "rotation": list(rotation.to_quaternion()), "custom_pivot": bool(settings.wrap_custom_pivot),
-            "pivot": list(frame.inverted() @ world)}
 
 
 def config_json(value):
@@ -122,83 +100,54 @@ def sky(frame):
     return out
 
 
-def flight(frame):
-    """The scene's flight as the core flies it (the add-on's physics.stick_settings() and frame_inputs()): the stick
-    settings, which controller axis is each stick, the drone's physics (gravity: its pull's strength, toward the
-    nearest geometry or surface), and how its camera sits: its rotation in the frame's axes now (frame: the map
-    object's matrix, or the world's: the identity), and on the drone at rest (the physics turns the drone's mesh, not
-    its object; quaternions w, x, y, z)"""
+# The scene's settings groups a host flies by (the add-on's PropertyGroups on the scene): the controls and every
+# feature's settings, each control's controller axis, the stick rates, the drone's physics and the HUD's switches
+SETTINGS_GROUPS = ("control_settings", "control_axes", "stick_rates", "drone_physics", "drone_hud")
+
+
+def scene_settings():
+    """The scene's settings as they are, each group's properties by their own names (JSON: numbers, true or false,
+    text, an enum's identifier, a vector's numbers in a list), and the meters a unit is: what a host derives its flight
+    from (Godot's map.rs flight()), edits live and saves, by the same names as Blender's"""
     scene = bpy.context.scene
-    controls, rates, axes, physics = scene.control_settings, scene.stick_rates, scene.control_axes, scene.drone_physics
-    sticks = ("throttle", "yaw", "pitch", "roll")
-    turns = ("yaw", "pitch", "roll")
-    rig = scene.drone_rig
-    drone, camera = rig.drone, rig.camera
+    out = {}
+    for group_name in SETTINGS_GROUPS:
+        group = getattr(scene, group_name)
+        values = {}
+        for prop in group.bl_rna.properties:
+            if prop.identifier in ("rna_type", "name") or prop.type in ('POINTER', 'COLLECTION'):
+                continue
+            value = getattr(group, prop.identifier)
+            if prop.type in ('FLOAT', 'INT') and getattr(prop, "array_length", 0):
+                value = [float(v) for v in value]
+            elif prop.type == 'FLOAT':
+                value = float(value)
+            elif prop.type == 'INT':
+                value = int(value)
+            elif prop.type == 'BOOLEAN':
+                value = bool(value)
+            else:
+                value = str(value)
+            values[prop.identifier] = value
+        out[group_name] = values
+    out["unit_scale"] = float(scene.unit_settings.scale_length)
+    return out
+
+
+def rig(frame):
+    """The drone rig as it stands (not settings): the drone's scale, its camera's clip planes in drone meters, its lens,
+    its rotation in the frame's axes (frame: the map object's matrix, or the world's: the identity) and on the drone
+    at rest (quaternions w, x, y, z)"""
+    scene = bpy.context.scene
+    drone, camera = scene.drone_rig.drone, scene.drone_rig.camera
     rotation = lambda m: m.to_3x3().normalized()
-    out = {
-        "mode": str(controls.flight_mode),
-        "invert": {a: bool(getattr(controls, f"{a}_invert")) for a in sticks},
-        "deadzone": {a: min(float(getattr(controls, f"{a}_deadzone")) / 100.0, 0.999) for a in sticks},
-        "throttle_centered": bool(controls.throttle_centered),
-        "max_thrust": float(controls.max_thrust),
-        "center_rate": {a: float(getattr(rates, f"{a}_center_sensitivity")) for a in turns},
-        "max_rate": {a: float(getattr(rates, f"{a}_max_rate")) for a in turns},
-        "expo": {a: float(getattr(rates, f"{a}_expo")) for a in turns},
-        "level_strength": float(controls.level_strength) / 100.0,
-        "angle_limit": float(controls.angle_limit),
-        "axes": {a: (None if getattr(axes, a) == "none" else int(getattr(axes, a))) for a in sticks},
-        "mass": float(physics.mass), "drag_coefficient": float(physics.drag_coefficient),
-        "air_density": float(physics.air_density), "reference_area": float(physics.reference_area),
-        "gravity": float(physics.gravity),
-        # The click (the add-on's center click: select what the view points at), a one-way control
-        "click": None if axes.click == "none" else int(axes.click),
-        "click_invert": bool(controls.click_invert), "click_centered": bool(controls.click_centered),
-        "click_deadzone": float(controls.click_deadzone) / 100.0,
-        "auto_scale_mesh": bool(controls.auto_scale_mesh),
-        # The click: Auto Deselect (letting go of the click lets go of the object), and a selection the scene pins
-        # (the add-on's Selected Object setting, which every click then selects)
-        "auto_deselect": bool(controls.auto_deselect), "pinned": controls.selected_obj or None,
-        # The HUD's switches (hud.py's DroneHUD): the ring, crosshairs, gimbals with their values and deadzones
-        "hud": {k: bool(getattr(scene.drone_hud, k)) for k in ("ring", "crosshairs", "gimbals", "gimbal_values",
-                                                               "deadzones")},
-        "drone_scale": max(drone.matrix_world.to_scale()) if drone is not None else 1.0,
-    }
-    # The scaling features' controls (each its axis, how it's converted: the add-on's controls.convert_control()) and
-    # settings; the camera's clip planes in drone meters (the drone's size at export can differ from the scene's)
-    one_way = ("brake", "orbit")
-    out["controls"] = {c: {"axis": None if getattr(axes, c) == "none" else int(getattr(axes, c)),
-                           "invert": bool(getattr(controls, f"{c}_invert")), "one_way": c in one_way,
-                           "centered": bool(getattr(controls, f"{c}_centered", False)),
-                           "deadzone": float(getattr(controls, f"{c}_deadzone")) / 100.0,
-                           "factor": float(getattr(controls, f"{c}_factor", 1.0))}
-                       for c in ("scale", "zoom", "lens_clip", "brake", "camera", "orbit")}
-    out["features"] = {"auto_scale": bool(controls.auto_scale), "bounded": bool(controls.bounded),
-                       "default_clip_start": float(controls.default_clip_start),
-                       "scale_lens_clip": bool(controls.scale_lens_clip),
-                       "scale_lens_clip_zoom": bool(controls.scale_lens_clip_zoom),
-                       "auto_brake": bool(controls.auto_brake), "brake_factor": float(controls.brake_factor),
-                       "min_scale": float(controls.min_scale), "max_scale": float(controls.max_scale),
-                       "loop": bool(controls.loop), "loop_factor": float(controls.loop_factor),
-                       "auto_scale_axes": split_axes(controls, "auto_scale", frame),
-                       "tidal_lock": bool(controls.tidal_lock), "tidal_lock_mesh": bool(controls.tidal_lock_mesh),
-                       "tidal_lock_axes": split_axes(controls, "tidal_lock", frame),
-                       "gravity_mesh": bool(controls.gravity_mesh), "orbit_axes": str(controls.orbit_axes),
-                       "camera_tilt": float(physics.camera_tilt), "wrap": wrap(scene, frame),
-                       "unit_scale": float(scene.unit_settings.scale_length),
-                       "horizon": bool(controls.horizon), "horizon_mesh": bool(controls.horizon_mesh),
-                       "velocity": bool(controls.velocity),
-                       "readouts": [name for name, prop in (("Altitude", "altitude"), ("Speed", "speed"),
-                                                            ("Scale", "scale"), ("Scale Speed", "scale_speed"))
-                                    if getattr(scene.drone_hud, prop)]}
+    out = {"drone_scale": max(drone.matrix_world.to_scale()) if drone is not None else 1.0}
     if camera is not None:
-        scene_scale = out["drone_scale"]
-        out["clip"] = [float(camera.data.clip_start) / scene_scale, float(camera.data.clip_end) / scene_scale]
-    if camera is not None:
+        out["clip"] = [float(camera.data.clip_start) / out["drone_scale"], float(camera.data.clip_end) / out["drone_scale"]]
         lens = camera.data
         out["lens"] = {"lens": float(lens.lens), "sensor": float(lens.sensor_width), "fit": str(lens.sensor_fit),
                        "aspect": scene.render.resolution_x / max(scene.render.resolution_y, 1)}
-    if camera is not None:
         out["camera_rotation"] = list((rotation(frame).transposed() @ rotation(camera.matrix_world)).to_quaternion())
-    if drone is not None and camera is not None:
-        out["camera"] = list((rotation(drone.matrix_world).transposed() @ rotation(camera.matrix_world)).to_quaternion())
+        if drone is not None:
+            out["camera"] = list((rotation(drone.matrix_world).transposed() @ rotation(camera.matrix_world)).to_quaternion())
     return out

@@ -107,7 +107,6 @@ def main():
     fade = list(ss.setting(obj, "fade") or [])[:2]
     # The map selected (it's what's flown): its scaling config applied first, as the add-on does on a click
     export_common.apply_scaling_config(obj)
-    flight = export_common.flight(obj.matrix_world)
     data = {
         "format": 1,
         "name": name,
@@ -147,7 +146,8 @@ def main():
             "recenter_units": surface.RECENTER_UNITS, "recenter_heights": surface.RECENTER_HEIGHTS,
         },
         "camera": None if camera is None else floats(camera),
-        "flight": flight,
+        "scene": export_common.scene_settings(),
+        "rig": export_common.rig(obj.matrix_world),
     }
     with open(out, "w") as f:
         json.dump(data, f)
