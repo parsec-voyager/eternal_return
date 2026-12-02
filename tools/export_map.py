@@ -55,7 +55,9 @@ def frames_of(obj, parts, surface, schedule):
         "constants": {"build_budget": parts.BUILD_BUDGET, "loops_stale": parts.LOOPS_STALE, "ink": parts.INK,
                       "lead_most": parts.LEAD_MOST, "cost_first": parts.COST_FIRST, "level_batch": parts.LEVEL_BATCH,
                       "rising_late": parts.RISING_LATE, "global_points": surface.GLOBAL_POINTS,
-                      "first_reach": surface.FIRST_REACH},
+                      "first_reach": surface.FIRST_REACH, "level_cells": parts.LEVEL_CELLS,
+                      "climb_lead": parts.CLIMB_LEAD, "views_least": parts.VIEWS_LEAST, "views_most": parts.VIEWS_MOST,
+                      "shell_step": parts.SHELL_STEP, "overbuilt": schedule.OVERBUILT},
     }
 
 
