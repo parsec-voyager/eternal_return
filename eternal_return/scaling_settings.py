@@ -167,6 +167,15 @@ class ScalingSettings:
         default=False
     )
 
+    auto_scale_max_distance: bpy.props.FloatProperty(
+        name="Auto Scale Max Distance",
+        description="Past this distance from what auto scale measures to (the selected object's origin, or its "
+                    "surface with To Mesh), auto scale holds the drone's scale, so flying out of an object its scale "
+                    "and speed stop growing; back within it, auto scale goes on from there. Measured where the object "
+                    "was selected: a loop carries it along. 0: no limit",
+        default=0.0, min=0.0, soft_max=1000.0, subtype='DISTANCE'
+    )
+
     auto_scale_split_axes: bpy.props.BoolProperty(
         name="Auto Scale Split Axes",
         description="Split the auto scale distance into separate distances for each axis.",

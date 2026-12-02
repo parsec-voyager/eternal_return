@@ -66,6 +66,7 @@ SCALING_CONFIG_PATHS = {
     "wrap_pivot": ("wrap_config", "wrap_pivot"),
     "auto_scale": ("auto_scale",),
     "auto_scale_mesh": ("auto_scale_config", "auto_scale_mesh"),
+    "auto_scale_max_distance": ("auto_scale_config", "auto_scale_max_distance"),
     "auto_scale_split_axes": ("auto_scale_config", "auto_scale_split_axes"),
     "auto_scale_x": ("auto_scale_config", "auto_scale_x"),
     "auto_scale_y": ("auto_scale_config", "auto_scale_y"),
@@ -269,6 +270,9 @@ class FlightFeatures:
     # The selected object's diff vector when auto scale last scaled the drone, which it measures distance changes from.
     # Ticks it skips don't move it, and moves that aren't flight, like loops and zoom, scale it.
     _auto_scale_reference = None
+    # Max Distance's carry: how much loops have relabeled the world since the selection (the limit is measured where
+    # the object was selected, and a loop scales the drone's distance about the point it measures to by its factor)
+    _auto_scale_carry = 1.0
     # Scaling auto scale still owes the drone, because min_scale or max_scale held it back. Applied with the next auto
     # scale or scaling by hand, so the drone's scale stays proportional to its distance.
     _auto_scale_remainder = 1.0
@@ -369,6 +373,7 @@ class FlightFeatures:
                 # drone by the whole difference at once: by 1e-15 and less after some looping, which zeroed its scale.
                 self._auto_scale_remainder = 1.0
                 self._auto_scale_reference = None
+                self._auto_scale_carry = 1.0
 
             self._selected_obj_diff_vector = selected_obj_diff_vector
 
@@ -768,6 +773,7 @@ class FlightFeatures:
             # A new distance for the drone's scale to stay proportional to
             self._auto_scale_reference = selected_obj_diff_vector
             self._auto_scale_remainder = 1.0
+            self._auto_scale_carry = 1.0
             return
 
         # Within lower_bound of the object (or its surface, in mesh mode), the drone is shrunk until it's that far, and
@@ -796,6 +802,15 @@ class FlightFeatures:
 
         old_distance = self.get_auto_scale_distance(self._auto_scale_reference)
         new_distance = self.get_auto_scale_distance(selected_obj_diff_vector)
+        # Max Distance: past it, the distance auto scale keeps the drone in step with is held at it, so the drone's scale
+        # holds out there and goes on from it once back within (flown out of an object, its scale and speed grew without
+        # end)
+        most = bpy.context.scene.control_settings.auto_scale_max_distance * self._auto_scale_carry
+        if most > 0.0:
+            old_distance, new_distance = min(old_distance, most), min(new_distance, most)
+            if old_distance == new_distance:
+                self._auto_scale_reference = selected_obj_diff_vector
+                return
 
         # No ratio to or from a distance of 0, and a remainder of 0 could never scale the drone again
         if new_distance == 0.0:
@@ -1277,6 +1292,7 @@ class FlightFeatures:
 
     def _loop_scale(self, loop_factor):
         self._camera_moved = True
+        self._auto_scale_carry *= loop_factor
 
         # A sphere map loops about its object's origin, the anchor's point, by a power of 2 (sphere.loop_factor()): N
         # and the anchor scale with the drone, exactly. A climb first moves the anchor to the coarser lattice under the
