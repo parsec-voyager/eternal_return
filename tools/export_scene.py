@@ -7,10 +7,12 @@ paints), the background, where the camera starts and the scene's flight (tools/e
 triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them), each object's in turn
 (order, and each object's count of them).
     Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>] [--start x,y,z --look x,y,z]
+        [--drone-scale s]
 Writes <name>.scene.json, <name>.glb and <name>.triangles in the folder (the name: the file's, by default). The drone's
 rig (its Drone and camera and what hangs on them) and hidden objects are left out. --start and --look (world units)
 start the drone there looking at that point, in place of where the scene's camera is, the object whose origin is
-nearest that point selected (auto scale measures to it).
+nearest that point selected (auto scale measures to it). --drone-scale: the drone's size at the start (world units a
+drone meter) in place of the scene's: bigger flies faster (auto scale keeps it in step from there).
 """
 
 import json
@@ -49,6 +51,7 @@ def main():
     point = lambda flag: (mathutils.Vector([float(c) for c in arguments[arguments.index(flag) + 1].split(",")])
                           if flag in arguments else None)
     start, look = point("--start"), point("--look")
+    drone_scale = float(arguments[arguments.index("--drone-scale") + 1]) if "--drone-scale" in arguments else None
     arguments = [a for i, a in enumerate(arguments) if not a.startswith("--") and (i == 0 or not arguments[i - 1].startswith("--"))]
     folder = arguments[0]
     name = arguments[1] if len(arguments) > 1 else os.path.splitext(os.path.basename(bpy.data.filepath))[0]
@@ -103,6 +106,8 @@ def main():
         # at, the biggest of those there
         near = lambda n: ((mathutils.Vector(entries[n]["location"]) - look).length, -entries[n]["size"])
         data["selected"] = min(entries, key=near)
+    if drone_scale is not None:
+        data["flight"]["drone_scale"] = drone_scale
     with open(os.path.join(folder, name + ".scene.json"), "w") as f:
         json.dump(data, f)
     print(f"EXPORT {name}: {len(objects)} objects, {len(triangles)} triangles, {os.path.getsize(glb)} bytes of glTF")
