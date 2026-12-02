@@ -1,0 +1,39 @@
+"""What tools/export_map.py and tools/export_scene.py both write: the scene's flight, as the core flies it."""
+
+import bpy
+
+
+def flight(frame):
+    """The scene's flight as the core flies it (the add-on's physics.stick_settings() and frame_inputs()): the stick
+    settings, which controller axis is each stick, the drone's physics (gravity: its pull's strength, toward the
+    nearest geometry or surface), and how its camera sits: its rotation in the frame's axes now (frame: the map
+    object's matrix, or the world's: the identity), and on the drone at rest (the physics turns the drone's mesh, not
+    its object; quaternions w, x, y, z)"""
+    scene = bpy.context.scene
+    controls, rates, axes, physics = scene.control_settings, scene.stick_rates, scene.control_axes, scene.drone_physics
+    sticks = ("throttle", "yaw", "pitch", "roll")
+    turns = ("yaw", "pitch", "roll")
+    rig = scene.drone_rig
+    drone, camera = rig.drone, rig.camera
+    rotation = lambda m: m.to_3x3().normalized()
+    out = {
+        "mode": str(controls.flight_mode),
+        "invert": {a: bool(getattr(controls, f"{a}_invert")) for a in sticks},
+        "deadzone": {a: min(float(getattr(controls, f"{a}_deadzone")) / 100.0, 0.999) for a in sticks},
+        "throttle_centered": bool(controls.throttle_centered),
+        "max_thrust": float(controls.max_thrust),
+        "center_rate": {a: float(getattr(rates, f"{a}_center_sensitivity")) for a in turns},
+        "max_rate": {a: float(getattr(rates, f"{a}_max_rate")) for a in turns},
+        "expo": {a: float(getattr(rates, f"{a}_expo")) for a in turns},
+        "level_strength": float(controls.level_strength) / 100.0,
+        "angle_limit": float(controls.angle_limit),
+        "axes": {a: (None if getattr(axes, a) == "none" else int(getattr(axes, a))) for a in sticks},
+        "mass": float(physics.mass), "drag_coefficient": float(physics.drag_coefficient),
+        "air_density": float(physics.air_density), "reference_area": float(physics.reference_area),
+        "gravity": float(physics.gravity),
+    }
+    if camera is not None:
+        out["camera_rotation"] = list((rotation(frame).transposed() @ rotation(camera.matrix_world)).to_quaternion())
+    if drone is not None and camera is not None:
+        out["camera"] = list((rotation(drone.matrix_world).transposed() @ rotation(camera.matrix_world)).to_quaternion())
+    return out

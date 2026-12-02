@@ -1,0 +1,94 @@
+"""A Blender scene of objects (not a surface map) exported for a host without Python (the Rust engine's Godot host):
+its meshes as glTF (modifiers applied, geometry nodes included: their geometry, frozen; no materials: the host colors
+them), and beside it one JSON file: each object's place (world units, f64: the host draws every object about the
+camera, so a tiny one stays steady beside one 10^15 times its size) and size, the colors (each object takes the
+palette's color for its size's power of two, cycling as the drone flies through the scales: the strapwork maps'
+paints), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
+triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them).
+    Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>]
+Writes <name>.scene.json, <name>.glb and <name>.triangles in the folder (the name: the file's, by default). The drone's
+rig (its Drone and camera and what hangs on them) and hidden objects are left out.
+"""
+
+import json
+import math
+import os
+import struct
+import sys
+
+import bpy
+import mathutils
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import export_common  # noqa: E402
+
+# The strapwork maps' paints (gold, blue, violet, red, green): an object's color by its size's power of two
+PALETTE = [[1.0, 0.645, 0.033, 1.0], [0.02, 0.515, 1.0, 1.0], [0.656, 0.02, 1.0, 1.0], [1.0, 0.136, 0.02, 1.0],
+           [0.084, 1.0, 0.02, 1.0]]
+OUTLINE = [0.0, 0.0, 0.0, 1.0]
+BACKGROUND = [0.0, 0.0, 0.0, 1.0]
+
+
+def rig_objects(scene):
+    """The drone's rig: its Drone and camera, and everything parented under them"""
+    rig = scene.drone_rig
+    out, todo = set(), [o for o in (rig.drone, rig.camera) if o is not None]
+    while todo:
+        o = todo.pop()
+        if o.name not in out:
+            out.add(o.name)
+            todo.extend(o.children)
+    return out
+
+
+def main():
+    arguments = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    folder = arguments[0]
+    name = arguments[1] if len(arguments) > 1 else os.path.splitext(os.path.basename(bpy.data.filepath))[0]
+    scene = bpy.context.scene
+    rig = rig_objects(scene)
+    objects = [o for o in scene.objects if o.type == "MESH" and o.name not in rig and o.visible_get()]
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    entries, triangles = {}, []
+    for o in objects:
+        evaluated = o.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh()
+        world = evaluated.matrix_world
+        corners = [world @ v.co for v in mesh.vertices]
+        mesh.calc_loop_triangles()
+        for t in mesh.loop_triangles:
+            triangles.append([tuple(corners[i]) for i in t.vertices])
+        size = max(evaluated.dimensions)
+        level = round(math.log2(size)) if size > 0.0 else 0
+        entries[o.name] = {"location": list(world.translation), "size": size, "level": level,
+                           "color": PALETTE[level % len(PALETTE)]}
+        evaluated.to_mesh_clear()
+    # The meshes as glTF, each object a node by its name
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objects:
+        o.select_set(True)
+    glb = os.path.join(folder, name + ".glb")
+    bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", use_selection=True, export_apply=True,
+                              export_materials="NONE", export_yup=True, export_cameras=False, export_lights=False,
+                              export_animations=False)
+    with open(os.path.join(folder, name + ".triangles"), "wb") as f:
+        for t in triangles:
+            f.write(struct.pack("<9d", *t[0], *t[1], *t[2]))
+    camera = scene.drone_rig.camera
+    data = {
+        "format": 1,
+        "kind": "scene",
+        "name": name,
+        "glb": name + ".glb",
+        "triangles": name + ".triangles",
+        "objects": entries,
+        "colors": {"outline": OUTLINE, "background": BACKGROUND},
+        "camera": None if camera is None else list(camera.matrix_world.translation),
+        "flight": export_common.flight(mathutils.Matrix.Identity(4)),
+    }
+    with open(os.path.join(folder, name + ".scene.json"), "w") as f:
+        json.dump(data, f)
+    print(f"EXPORT {name}: {len(objects)} objects, {len(triangles)} triangles, {os.path.getsize(glb)} bytes of glTF")
+
+
+main()
