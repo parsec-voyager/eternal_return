@@ -1,0 +1,68 @@
+# The add-on checked on every push, in Blender 5.2 headless on Linux: its wheels fetched as install.sh fetches them,
+# every module compiled and no top-level name defined twice, the manifest validated and the extension built for every
+# platform, then installed into a profile of its own, registered, turned off and on (tools/ci_register.py), and flown:
+# tools/selection_check.py (Select Nearest, auto scale's Max Distance) on a scene it builds from Blender's startup
+# scene and the add-on's Add Drone. Most of the repo's checks (tools/checks, tools/keeping_up.sh) need recorded maps and
+# flights kept on the author's machine; they're not here.
+name: add-on
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      BLENDER_VERSION: 5.2.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Blender (kept between runs)
+        id: blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Download Blender
+        if: steps.blender.outputs.cache-hit != 'true'
+        run: |
+          # The mirrors first (download.blender.org turns automated clients away)
+          for mirror in https://mirrors.ocf.berkeley.edu/blender https://ftp.nluug.nl/pub/graphics/blender https://download.blender.org; do
+            curl -fsSL "$mirror/release/Blender5.2/blender-$BLENDER_VERSION-linux-x64.tar.xz" -o "$RUNNER_TEMP/blender.tar.xz" && break
+          done
+          mkdir -p ~/blender
+          tar -xJf "$RUNNER_TEMP/blender.tar.xz" -C ~/blender --strip-components=1
+
+      - name: What Blender and the scripts need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zsh libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 libxrender1
+          echo "BLENDER=$HOME/blender/blender" >> "$GITHUB_ENV"
+          echo "BLENDER_PYTHON=$(ls -d $HOME/blender/5.2/python/bin/python3.* | head -1)" >> "$GITHUB_ENV"
+
+      - name: Wheels
+        run: zsh tools/fetch_wheels.sh
+
+      - name: Compiles, no name defined twice
+        run: |
+          "$BLENDER_PYTHON" -m py_compile eternal_return/*.py tools/*.py tools/checks/*.py tools/probes/*.py
+          "$BLENDER_PYTHON" tools/checks/defined_twice.py
+
+      - name: Manifest valid, extension built for every platform
+        run: |
+          "$BLENDER" -b --factory-startup --command extension validate eternal_return
+          "$BLENDER" -b --factory-startup --command extension build --split-platforms --source-dir eternal_return --output-dir "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+
+      - name: Installed, registered, off and on again
+        run: |
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
+          "$BLENDER" -b --factory-startup --command extension build --source-dir eternal_return --output-filepath "$RUNNER_TEMP/er.zip"
+          "$BLENDER" -b --command extension install-file -r user_default --enable "$RUNNER_TEMP/er.zip"
+          "$BLENDER" -b --python-exit-code 1 --python tools/ci_register.py
+
+      - name: Flown (Select Nearest, Max Distance)
+        run: python3 tools/selection_check.py "$RUNNER_TEMP/profile" "$RUNNER_TEMP/selection" --from-scratch

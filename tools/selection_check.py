@@ -3,10 +3,12 @@ on a scene built for it: two 2 m cubes from the template (eternal_return.blend),
 under it, whose scaling config turns auto scale off. The drone starts 3 m under Upper, Upper clicked, and flies
 straight down past Lower with auto scale on, to the nearest surface (Mesh).
 
-    python3 tools/selection_check.py <profile dir> [<out dir>]
+    python3 tools/selection_check.py <profile dir> [<out dir>] [--from-scratch]
 
 <profile dir>: a test Blender profile the working add-on is installed in (tools/install_test.sh <profile dir>), never
-the user's own. Each flight must show:
+the user's own. --from-scratch: the scene from Blender's own startup scene (its objects removed) and the add-on's Add
+Drone to Scene, not the template (which is the user's: CI has none). BLENDER (environment): Blender's binary, if not
+the Mac's. Each flight must show:
   - nearest off: Upper stays selected, and the drone grows past 100x (auto scale, flying away from it)
   - nearest on (Select Nearest): Lower takes over on the way down, a tenth nearer than Upper, and its config holds the
     scale from then on
@@ -21,12 +23,16 @@ import subprocess
 import sys
 import tempfile
 
-BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
+BLENDER = os.environ.get("BLENDER", "/Applications/Blender.app/Contents/MacOS/Blender")
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.expanduser("~/Library/CloudStorage/ProtonDrive-parsec_voyager@pm.me-folder/blender/"
                               "eternal_return.blend")
 MAKE = """
 import bpy, sys
+if "--from-scratch" in sys.argv:
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    bpy.ops.er.add_to_scene()
 for name, z in (("Upper", 0.0), ("Lower", -20.0)):
     bpy.ops.mesh.primitive_cube_add(size=2, location=(0, 0, z))
     bpy.context.object.name = name
@@ -69,15 +75,18 @@ def fly(scene, profile, out, name, settings):
 
 
 def main():
-    profile = os.path.abspath(sys.argv[1])
-    out = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="selection_check_")
+    args = [a for a in sys.argv[1:] if a != "--from-scratch"]
+    scratch = "--from-scratch" in sys.argv
+    profile = os.path.abspath(args[0])
+    out = os.path.abspath(args[1]) if len(args) > 1 else tempfile.mkdtemp(prefix="selection_check_")
     os.makedirs(out, exist_ok=True)
     scene = os.path.join(out, "selection.blend")
     make = os.path.join(out, "make.py")
     with open(make, "w") as f:
         f.write(MAKE)
     # With the add-on loaded (its scene settings)
-    made = subprocess.run([BLENDER, "-b", TEMPLATE, "--python", make, "--", scene],
+    made = subprocess.run([BLENDER, "-b"] + ([] if scratch else [TEMPLATE]) + ["--python", make, "--", scene]
+                          + (["--from-scratch"] if scratch else []),
                           env=dict(os.environ, BLENDER_USER_RESOURCES=profile), capture_output=True, text=True)
     if not os.path.exists(scene):
         print(made.stdout[-3000:] + made.stderr[-3000:])
