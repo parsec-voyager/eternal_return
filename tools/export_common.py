@@ -3,10 +3,27 @@ selected object's scaling config applied first (as the add-on applies it when th
 sky."""
 
 import importlib
+import json
 import math
+import os
+import sys
+import types
 
 import bpy
 import mathutils
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PACKAGE = "eternal_return"
+
+
+def addon(name):
+    """One of the add-on's modules, this repo's copy: the package registered bare first (once), so its modules import
+    without the add-on being registered (tools/export_map.py does the same)"""
+    if PACKAGE not in sys.modules:
+        package = types.ModuleType(PACKAGE)
+        package.__path__ = [os.path.join(REPO, PACKAGE)]
+        sys.modules[PACKAGE] = package
+    return importlib.import_module(f"{PACKAGE}.{name}")
 
 
 def apply_scaling_config(obj):
@@ -23,37 +40,53 @@ def apply_scaling_config(obj):
         def report(self, _levels, message):
             print(f"EXPORT {message}")
 
-    importlib.import_module("eternal_return.flight").FlightFeatures.set_scaling_config(Printer(), config, obj.name)
+    addon("flight").FlightFeatures.set_scaling_config(Printer(), config, obj.name)
 
 
 def split_axes(settings, prefix, frame):
-    """Auto scale's or tidal lock's Split Axes (prefix): None when off, else which of X, Y and Z are on and the
-    rotation of those axes, in the frame's axes (a quaternion w, x, y, z)"""
-    if not getattr(settings, f"{prefix}_split_axes"):
-        return None
+    """Auto scale's or tidal lock's Split Axes (prefix), whole, so a scaling config can change any one key of it: on or
+    off, which of X, Y and Z are on, and the rotation of those axes in the frame's axes (a quaternion w, x, y, z)"""
     rotation = frame.to_3x3().normalized().transposed() @ mathutils.Euler(getattr(settings, f"{prefix}_rotation")).to_matrix()
-    return {"axes": [bool(getattr(settings, f"{prefix}_{axis}")) for axis in "xyz"],
+    return {"split": bool(getattr(settings, f"{prefix}_split_axes")),
+            "axes": [bool(getattr(settings, f"{prefix}_{axis}")) for axis in "xyz"],
             "rotation": list(rotation.to_quaternion())}
 
 
 def wrap(scene, frame):
-    """Wrap's settings: None when off, else each axis's range (None: it doesn't wrap), the ranges' rotation (in the
-    frame's axes) and the pivot (in the frame; None: the selected object's origin), the pivot in the scene's current
-    coordinates (Keep Drone at Origin's moves taken off)"""
+    """Wrap's settings, whole, so a scaling config can change any one key of them: on or off, Split Axes and each
+    axis's on and range, the one range without it, the ranges' rotation (the frame's axes), and the Pivot (on or off,
+    in the frame, in the scene's current coordinates: Keep Drone at Origin's moves taken off)"""
     settings = scene.control_settings
-    if not settings.wrap:
-        return None
-    if settings.wrap_split_axes:
-        ranges = [list(getattr(settings, f"wrap_range_{axis}")) if getattr(settings, f"wrap_split_axes_{axis}") else None
-                  for axis in "xyz"]
-    else:
-        ranges = [list(settings.wrap_range)] * 3
     rotation = frame.to_3x3().normalized().transposed() @ mathutils.Euler(settings.wrap_rotation).to_matrix()
-    pivot = None
-    if settings.wrap_custom_pivot:
-        world = mathutils.Vector(settings.wrap_pivot) - mathutils.Vector(scene.drone_rig.world_offset)
-        pivot = list(frame.inverted() @ world)
-    return {"ranges": ranges, "rotation": list(rotation.to_quaternion()), "pivot": pivot}
+    world = mathutils.Vector(settings.wrap_pivot) - mathutils.Vector(scene.drone_rig.world_offset)
+    return {"on": bool(settings.wrap), "split": bool(settings.wrap_split_axes), "range": list(settings.wrap_range),
+            "split_axes": [bool(getattr(settings, f"wrap_split_axes_{axis}")) for axis in "xyz"],
+            "ranges": [list(getattr(settings, f"wrap_range_{axis}")) for axis in "xyz"],
+            "rotation": list(rotation.to_quaternion()), "custom_pivot": bool(settings.wrap_custom_pivot),
+            "pivot": list(frame.inverted() @ world)}
+
+
+def config_json(value):
+    """A scaling config (a Text of JSON, or JSON) as the dict it holds, None if there's none or it isn't one (the
+    add-on reports and skips those)"""
+    if value is None:
+        return None
+    flight = addon("flight")
+    try:
+        found = json.loads(flight.scaling_config_text(value) if isinstance(value, bpy.types.Text) else str(value))
+    except (TypeError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def configs(frame):
+    """What a host needs to apply scaling configs in flight as the add-on does: the scene's default_config (applied
+    when the drone lets go), how configs' own places and turns go into the frame (its inverse matrix, row by row, and
+    its rotation), and Keep Drone at Origin's offset (configs' pivots are in the scene's first coordinates)"""
+    rotation = frame.to_3x3().normalized().to_quaternion()
+    return {"default": config_json(bpy.data.texts.get("default_config")),
+            "frame_inverse": [list(row) for row in frame.inverted()], "frame_rotation": list(rotation),
+            "world_offset": list(bpy.context.scene.drone_rig.world_offset)}
 
 
 def sky(frame):
@@ -65,7 +98,7 @@ def sky(frame):
     scene = bpy.context.scene
     if "fog_color" not in scene:
         return None
-    solid_sky = importlib.import_module("eternal_return.solid_sky")
+    solid_sky = addon("solid_sky")
     out = {"color": [float(c) for c in tuple(scene["fog_color"])[:3]], "sun": None}
     sun = solid_sky.sun_object(scene)
     if sun is not None and bpy.data.collections.get(solid_sky.COLLECTION) is not None:
@@ -114,6 +147,9 @@ def flight(frame):
         "click_invert": bool(controls.click_invert), "click_centered": bool(controls.click_centered),
         "click_deadzone": float(controls.click_deadzone) / 100.0,
         "auto_scale_mesh": bool(controls.auto_scale_mesh),
+        # The click: Auto Deselect (letting go of the click lets go of the object), and a selection the scene pins
+        # (the add-on's Selected Object setting, which every click then selects)
+        "auto_deselect": bool(controls.auto_deselect), "pinned": controls.selected_obj or None,
         "drone_scale": max(drone.matrix_world.to_scale()) if drone is not None else 1.0,
     }
     # The scaling features' controls (each its axis, how it's converted: the add-on's controls.convert_control()) and

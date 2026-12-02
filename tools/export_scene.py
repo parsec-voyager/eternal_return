@@ -3,7 +3,8 @@ its meshes as glTF (modifiers applied, geometry nodes included: their geometry, 
 them), and beside it one JSON file: each object's place (world units, f64: the host draws every object about the
 camera, so a tiny one stays steady beside one 10^15 times its size) and size, the colors (each object's own Object
 color, which the scene keeps; one without, Blender's default white, takes the palette's color for its size's power of
-two, cycling as the drone flies through the scales: the strapwork maps' paints), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
+two, cycling as the drone flies through the scales: the strapwork maps' paints), each object's scaling config and
+scaling target (a click applies the one and selects the other, as the add-on does), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
 triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them), each object's in turn
 (order, and each object's count of them).
     Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>] [--start x,y,z --look x,y,z]
@@ -11,7 +12,8 @@ triangle in world units (f64: the nearest geometry, auto scale's and gravity's, 
 Writes <name>.scene.json, <name>.glb and <name>.triangles in the folder (the name: the file's, by default). The drone's
 rig (its Drone and camera and what hangs on them) and hidden objects are left out. --start and --look (world units)
 start the drone there looking at that point, in place of where the scene's camera is, the object whose origin is
-nearest that point selected (auto scale measures to it). --drone-scale: the drone's size at the start (world units a
+nearest that point selected (auto scale measures to it); without them, what the add-on's flight would start with (the
+scene's Selected Object, else the active object). --drone-scale: the drone's size at the start (world units a
 drone meter) in place of the scene's: bigger flies faster (auto scale keeps it in step from there). --auto-scale:
 auto scale on from the start (a scene saved with it off, turned on in flight).
 """
@@ -84,9 +86,14 @@ def main():
             triangles.append([tuple(corners[i]) for i in t.vertices])
         size = max(evaluated.dimensions)
         level = round(math.log2(size)) if size > 0.0 else 0
+        # Its scaling config (applied when a click selects it), and the object a click on it selects instead (the
+        # add-on's "scaling_target")
+        target = o.get("scaling_target")
         entries[o.name] = {"location": list(world.translation), "rotation": list(world.to_quaternion()), "size": size,
                            "level": level, "color": object_color(o, level),
-                           "triangles": len(triangles) - before}
+                           "triangles": len(triangles) - before,
+                           "config": export_common.config_json(o.get("scaling_config")),
+                           "target": target.name if isinstance(target, bpy.types.Object) else None}
         evaluated.to_mesh_clear()
     # The meshes as glTF, each object a node by its name
     bpy.ops.object.select_all(action="DESELECT")
@@ -100,11 +107,18 @@ def main():
         for t in triangles:
             f.write(struct.pack("<9d", *t[0], *t[1], *t[2]))
     camera = scene.drone_rig.camera
-    # The object selected at the start: its scaling config applied first, as the add-on does on a click
+    # The object selected at the start, its scaling config applied first, as the add-on does on a click: with --look
+    # the one nearest what the drone looks at, else what the add-on's flight would start with (the scene's Selected
+    # Object setting, else the active object)
     chosen = None
     if start is not None and look is not None:
         near = lambda n: ((mathutils.Vector(entries[n]["location"]) - look).length, -entries[n]["size"])
         chosen = min(entries, key=near)
+    else:
+        active = bpy.context.view_layer.objects.active
+        chosen = scene.control_settings.selected_obj or (active.name if active is not None else None)
+        chosen = chosen if chosen in entries else None
+    if chosen is not None:
         export_common.apply_scaling_config(bpy.data.objects[chosen])
     data = {
         "format": 1,
@@ -118,13 +132,12 @@ def main():
         "colors": {"outline": OUTLINE, "background": BACKGROUND},
         "camera": None if camera is None else list(camera.matrix_world.translation),
         "flight": export_common.flight(mathutils.Matrix.Identity(4)),
+        "configs": export_common.configs(mathutils.Matrix.Identity(4)),
+        "selected": chosen,
     }
     if start is not None and look is not None:
         data["camera"] = list(start)
         data["flight"]["camera_rotation"] = list((look - start).to_track_quat("-Z", "Y"))
-        # Selected at the start (auto scale measures to it): the object whose origin is nearest what the drone looks
-        # at, the biggest of those there
-        data["selected"] = chosen
     if drone_scale is not None:
         data["flight"]["drone_scale"] = drone_scale
     if auto_scale:
