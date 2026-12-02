@@ -34,6 +34,31 @@ def ints(a):
     return [int(x) for x in np.asarray(a).ravel()]
 
 
+def frames_of(obj, parts, surface, schedule):
+    """The map's 3D frames (parts.py), or None: its settings (with parts.DEFAULTS for those it leaves out), its pieces
+    (their solids' polygons, axes, extents, open caps and colors, by kind) and parts' constants the frames' tick uses"""
+    settings = obj.get(parts.PROPERTY)
+    if settings is None:
+        return None
+    plain = json.loads(json.dumps(settings.to_dict() if hasattr(settings, "to_dict") else dict(settings),
+                                  default=parts._plain))
+    fade = plain.get("fade", parts.DEFAULTS["fade"])
+    return {
+        "settings": {**{k: float(parts.setting(plain, k)) for k in ("first_level", "build", "ahead", "margin", "fine",
+                                                                    "exact_from", "window", "count")},
+                     "fade": [float(f) for f in fade] if fade else None},
+        "pieces": [{"on": p.get("on", "vertex"), "polygon": [[float(u) for u in c] for c in p["polygon"]],
+                    "axes": p.get("axes", "xy"), "low": float(p.get("low", 0.0)), "high": float(p.get("high", 1.0)),
+                    "open": list(p.get("open", [])),
+                    "colors": [[float(u) for u in c] for c in p.get("colors", [[0.8, 0.8, 0.8, 1.0]])]}
+                   for p in plain["pieces"]],
+        "constants": {"build_budget": parts.BUILD_BUDGET, "loops_stale": parts.LOOPS_STALE, "ink": parts.INK,
+                      "lead_most": parts.LEAD_MOST, "cost_first": parts.COST_FIRST, "level_batch": parts.LEVEL_BATCH,
+                      "rising_late": parts.RISING_LATE, "global_points": surface.GLOBAL_POINTS,
+                      "first_reach": surface.FIRST_REACH},
+    }
+
+
 def main():
     arguments = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     out = arguments[0]
@@ -47,6 +72,7 @@ def main():
     substitution = importlib.import_module(PACKAGE + ".substitution")
     schedule = importlib.import_module(PACKAGE + ".schedule")
     tiling = importlib.import_module(PACKAGE + ".tiling")
+    parts = importlib.import_module(PACKAGE + ".parts")
     if name is None:
         name = next(o.name for o in bpy.data.objects if o.get(surface.PROPERTY) is not None
                     and not surface.is_substitution(o))
@@ -93,6 +119,7 @@ def main():
                  "radii": floats(rule.radii)},
         "bars": {"outlined": bars(outlined), "cores": None if cores is outlined else bars(cores)},
         "pieces": pieces,
+        "frames": frames_of(obj, parts, surface, schedule),
         "sky": export_common.sky(obj.matrix_world),
         # Scaling configs in flight: the map's own (applied again when a click selects it) and the scene's default
         "config": export_common.config_json(obj.get("scaling_config")),
