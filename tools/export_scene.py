@@ -133,6 +133,7 @@ def main():
         "camera": None if camera is None else list(camera.matrix_world.translation),
         "flight": export_common.flight(mathutils.Matrix.Identity(4)),
         "configs": export_common.configs(mathutils.Matrix.Identity(4)),
+        "sky": export_common.sky(mathutils.Matrix.Identity(4)),
         "selected": chosen,
     }
     if start is not None and look is not None:

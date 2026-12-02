@@ -90,8 +90,8 @@ def configs(frame):
 
 
 def sky(frame):
-    """The scene's sky as the add-on's Solid mode draws it (solid_sky.py, tools/sky.py's default): the fog color
-    everywhere (linear), and with the Solid sky the sun's disc and glow over it: its direction (the sun lamp's compass
+    """The scene's sky as the add-on draws it (solid_sky.py, tools/sky.py's default), and its fog: the fog color
+    everywhere (linear), with the Solid sky the sun's disc and glow over it: its direction (the sun lamp's compass
     direction, solid_sky.SUN_HEIGHT degrees up, in the frame's axes), color, the cosines of the angle where its disc is
     whole and where it starts, its brightness over the sky, and its glow's (strength, width) terms. None for a scene
     with no fog color (the Earth's maps, an object scene)."""
@@ -99,7 +99,15 @@ def sky(frame):
     if "fog_color" not in scene:
         return None
     solid_sky = addon("solid_sky")
-    out = {"color": [float(c) for c in tuple(scene["fog_color"])[:3]], "sun": None}
+    out = {"color": [float(c) for c in tuple(scene["fog_color"])[:3]], "sun": None, "fog": None}
+    # The Rendered viewport's fog (tools/fog_look.py: a surface's light fades per channel, the sky's builds up), as
+    # the add-on's solid_sky.fog_look() reads it: the distance at scale 1 and each channel's extinction and airlight
+    # distances in fog distances; none for a map without it
+    look = solid_sky.fog_look(scene) if "fog_distance" in scene else None
+    if look is not None:
+        extinction, airlight = look
+        out["fog"] = {"distance": float(scene["fog_distance"]), "extinction": [float(e) for e in extinction],
+                      "airlight": [float(a) for a in airlight]}
     sun = solid_sky.sun_object(scene)
     if sun is not None and bpy.data.collections.get(solid_sky.COLLECTION) is not None:
         toward = sun.matrix_world.to_3x3().col[2]
