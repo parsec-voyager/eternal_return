@@ -77,6 +77,9 @@ def main():
     camera_obj = bpy.context.scene.camera or bpy.data.objects.get("Drone_Camera")
     camera = surface.map_point(obj, camera_obj.matrix_world.translation) if camera_obj is not None else None
     fade = list(ss.setting(obj, "fade") or [])[:2]
+    # The map selected (it's what's flown): its scaling config applied first, as the add-on does on a click
+    export_common.apply_scaling_config(obj)
+    flight = export_common.flight(obj.matrix_world)
     data = {
         "format": 1,
         "name": name,
@@ -111,7 +114,7 @@ def main():
             "recenter_units": surface.RECENTER_UNITS, "recenter_heights": surface.RECENTER_HEIGHTS,
         },
         "camera": None if camera is None else floats(camera),
-        "flight": export_common.flight(obj.matrix_world),
+        "flight": flight,
     }
     with open(out, "w") as f:
         json.dump(data, f)
