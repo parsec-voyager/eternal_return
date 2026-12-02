@@ -8,3 +8,5 @@ lib/
 lib64
 pyvenv.cfg
 *.blend1
+# The wheels blender_manifest.toml lists: fetched by tools/fetch_wheels.sh (install.sh runs it), not kept in git
+eternal_return/wheels/*.whl
