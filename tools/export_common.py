@@ -4,6 +4,7 @@ selected object's scaling config applied first (as the add-on applies it when th
 import importlib
 
 import bpy
+import mathutils
 
 
 def apply_scaling_config(obj):
@@ -21,6 +22,36 @@ def apply_scaling_config(obj):
             print(f"EXPORT {message}")
 
     importlib.import_module("eternal_return.flight").FlightFeatures.set_scaling_config(Printer(), config, obj.name)
+
+
+def split_axes(settings, prefix, frame):
+    """Auto scale's or tidal lock's Split Axes (prefix): None when off, else which of X, Y and Z are on and the
+    rotation of those axes, in the frame's axes (a quaternion w, x, y, z)"""
+    if not getattr(settings, f"{prefix}_split_axes"):
+        return None
+    rotation = frame.to_3x3().normalized().transposed() @ mathutils.Euler(getattr(settings, f"{prefix}_rotation")).to_matrix()
+    return {"axes": [bool(getattr(settings, f"{prefix}_{axis}")) for axis in "xyz"],
+            "rotation": list(rotation.to_quaternion())}
+
+
+def wrap(scene, frame):
+    """Wrap's settings: None when off, else each axis's range (None: it doesn't wrap), the ranges' rotation (in the
+    frame's axes) and the pivot (in the frame; None: the selected object's origin), the pivot in the scene's current
+    coordinates (Keep Drone at Origin's moves taken off)"""
+    settings = scene.control_settings
+    if not settings.wrap:
+        return None
+    if settings.wrap_split_axes:
+        ranges = [list(getattr(settings, f"wrap_range_{axis}")) if getattr(settings, f"wrap_split_axes_{axis}") else None
+                  for axis in "xyz"]
+    else:
+        ranges = [list(settings.wrap_range)] * 3
+    rotation = frame.to_3x3().normalized().transposed() @ mathutils.Euler(settings.wrap_rotation).to_matrix()
+    pivot = None
+    if settings.wrap_custom_pivot:
+        world = mathutils.Vector(settings.wrap_pivot) - mathutils.Vector(scene.drone_rig.world_offset)
+        pivot = list(frame.inverted() @ world)
+    return {"ranges": ranges, "rotation": list(rotation.to_quaternion()), "pivot": pivot}
 
 
 def flight(frame):
@@ -60,19 +91,29 @@ def flight(frame):
     }
     # The scaling features' controls (each its axis, how it's converted: the add-on's controls.convert_control()) and
     # settings; the camera's clip planes in drone meters (the drone's size at export can differ from the scene's)
-    one_way = ("brake",)
+    one_way = ("brake", "orbit")
     out["controls"] = {c: {"axis": None if getattr(axes, c) == "none" else int(getattr(axes, c)),
                            "invert": bool(getattr(controls, f"{c}_invert")), "one_way": c in one_way,
                            "centered": bool(getattr(controls, f"{c}_centered", False)),
                            "deadzone": float(getattr(controls, f"{c}_deadzone")) / 100.0,
-                           "factor": float(getattr(controls, f"{c}_factor"))}
-                       for c in ("scale", "zoom", "lens_clip", "brake", "camera")}
+                           "factor": float(getattr(controls, f"{c}_factor", 1.0))}
+                       for c in ("scale", "zoom", "lens_clip", "brake", "camera", "orbit")}
     out["features"] = {"auto_scale": bool(controls.auto_scale), "bounded": bool(controls.bounded),
                        "default_clip_start": float(controls.default_clip_start),
                        "scale_lens_clip": bool(controls.scale_lens_clip),
                        "scale_lens_clip_zoom": bool(controls.scale_lens_clip_zoom),
                        "auto_brake": bool(controls.auto_brake), "brake_factor": float(controls.brake_factor),
-                       "min_scale": float(controls.min_scale), "max_scale": float(controls.max_scale)}
+                       "min_scale": float(controls.min_scale), "max_scale": float(controls.max_scale),
+                       "loop": bool(controls.loop), "loop_factor": float(controls.loop_factor),
+                       "auto_scale_axes": split_axes(controls, "auto_scale", frame),
+                       "tidal_lock": bool(controls.tidal_lock), "tidal_lock_mesh": bool(controls.tidal_lock_mesh),
+                       "tidal_lock_axes": split_axes(controls, "tidal_lock", frame),
+                       "gravity_mesh": bool(controls.gravity_mesh), "orbit_axes": str(controls.orbit_axes),
+                       "camera_tilt": float(physics.camera_tilt), "wrap": wrap(scene, frame),
+                       "unit_scale": float(scene.unit_settings.scale_length),
+                       "readouts": [name for name, prop in (("Altitude", "altitude"), ("Speed", "speed"),
+                                                            ("Scale", "scale"), ("Scale Speed", "scale_speed"))
+                                    if getattr(scene.drone_hud, prop)]}
     if camera is not None:
         scene_scale = out["drone_scale"]
         out["clip"] = [float(camera.data.clip_start) / scene_scale, float(camera.data.clip_end) / scene_scale]

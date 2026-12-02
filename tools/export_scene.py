@@ -73,8 +73,9 @@ def main():
             triangles.append([tuple(corners[i]) for i in t.vertices])
         size = max(evaluated.dimensions)
         level = round(math.log2(size)) if size > 0.0 else 0
-        entries[o.name] = {"location": list(world.translation), "size": size, "level": level,
-                           "color": PALETTE[level % len(PALETTE)], "triangles": len(triangles) - before}
+        entries[o.name] = {"location": list(world.translation), "rotation": list(world.to_quaternion()), "size": size,
+                           "level": level, "color": PALETTE[level % len(PALETTE)],
+                           "triangles": len(triangles) - before}
         evaluated.to_mesh_clear()
     # The meshes as glTF, each object a node by its name
     bpy.ops.object.select_all(action="DESELECT")
