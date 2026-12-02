@@ -158,6 +158,9 @@ def flight(frame):
         # The click: Auto Deselect (letting go of the click lets go of the object), and a selection the scene pins
         # (the add-on's Selected Object setting, which every click then selects)
         "auto_deselect": bool(controls.auto_deselect), "pinned": controls.selected_obj or None,
+        # The HUD's switches (hud.py's DroneHUD): the ring, crosshairs, gimbals with their values and deadzones
+        "hud": {k: bool(getattr(scene.drone_hud, k)) for k in ("ring", "crosshairs", "gimbals", "gimbal_values",
+                                                               "deadzones")},
         "drone_scale": max(drone.matrix_world.to_scale()) if drone is not None else 1.0,
     }
     # The scaling features' controls (each its axis, how it's converted: the add-on's controls.convert_control()) and
@@ -182,6 +185,8 @@ def flight(frame):
                        "gravity_mesh": bool(controls.gravity_mesh), "orbit_axes": str(controls.orbit_axes),
                        "camera_tilt": float(physics.camera_tilt), "wrap": wrap(scene, frame),
                        "unit_scale": float(scene.unit_settings.scale_length),
+                       "horizon": bool(controls.horizon), "horizon_mesh": bool(controls.horizon_mesh),
+                       "velocity": bool(controls.velocity),
                        "readouts": [name for name, prop in (("Altitude", "altitude"), ("Speed", "speed"),
                                                             ("Scale", "scale"), ("Scale Speed", "scale_speed"))
                                     if getattr(scene.drone_hud, prop)]}
