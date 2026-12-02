@@ -248,7 +248,7 @@ def shapes(settings):
             c, s = math.cos(turn * math.pi / 2.0), math.sin(turn * math.pi / 2.0)
             spike = [(0.0, 0.0), (-half, CROSSHAIR_LENGTH), (half, CROSSHAIR_LENGTH)]
             fills.append([(c * x - s * y, s * x + c * y, z) for x, y in spike])
-    # Gimbal Values and Deadzones are options of the gimbals (indented under Gimbals in the UI subpanel): the values
+    # Gimbal Values and Deadzones are options of the gimbals (indented under Gimbals in the HUD subpanel): the values
     # sit beside the squares, so they go with them
     if settings.gimbals:
         travel = GIMBAL_HALF - GIMBAL_DOT_HALF

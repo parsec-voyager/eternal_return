@@ -1,4 +1,4 @@
-"""The side panel (the 3D view's N sidebar, Eternal Return tab): Add Drone and the Fly toggle, then the UI and
+"""The side panel (the 3D view's N sidebar, Eternal Return tab): Add Drone and the Fly toggle, then the HUD and
 Drone subpanels (ui_features.py), Maps (Tile Selected Object, tile_object.py), Controls, Record and Extras."""
 import bpy
 

@@ -1,4 +1,4 @@
-"""The side panel's parts for the add-on's own features: the UI (HUD) and Drone (physics) subpanels, the Controls panel's
+"""The side panel's parts for the add-on's own features: the HUD and Drone (physics) subpanels, the Controls panel's
 Scaling Tools section, and how a feature's options are drawn under its toggle"""
 import bpy
 from . import flight
@@ -16,9 +16,9 @@ def feature_options(layout, enabled):
 
 
 class ER_PT_UI_HUD(bpy.types.Panel):
-    """UI Subpanel: every display on the drone's HUD in one place: the scene's HUD settings (hud.py), the Horizon and
+    """HUD Subpanel: every display on the drone's HUD in one place: the scene's HUD settings (hud.py), the Horizon and
     Velocity add-on settings, and Solid Fog, which draws the map's fog over Solid mode's view (solid_sky.py)."""
-    bl_label = "UI"
+    bl_label = "HUD"
     bl_idname = "ER_PT_UI_HUD"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
