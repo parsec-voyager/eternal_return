@@ -93,6 +93,7 @@ def main():
                  "radii": floats(rule.radii)},
         "bars": {"outlined": bars(outlined), "cores": None if cores is outlined else bars(cores)},
         "pieces": pieces,
+        "sky": export_common.sky(obj.matrix_world),
         "colors": {"floor": floats(floor_color), "outline": floats(outline_color), "share": float(share),
                    "palette": [floats(c) for c in palette],
                    "paints": None if paints is None else [None if p is None else [floats(c) for c in p] for p in paints]},

@@ -1,7 +1,9 @@
-"""What tools/export_map.py and tools/export_scene.py both write: the scene's flight, as the core flies it, with the
-selected object's scaling config applied first (as the add-on applies it when the drone clicks the object)."""
+"""What tools/export_map.py and tools/export_scene.py write alike: the scene's flight, as the core flies it, with the
+selected object's scaling config applied first (as the add-on applies it when the drone clicks the object), and its
+sky."""
 
 import importlib
+import math
 
 import bpy
 import mathutils
@@ -52,6 +54,31 @@ def wrap(scene, frame):
         world = mathutils.Vector(settings.wrap_pivot) - mathutils.Vector(scene.drone_rig.world_offset)
         pivot = list(frame.inverted() @ world)
     return {"ranges": ranges, "rotation": list(rotation.to_quaternion()), "pivot": pivot}
+
+
+def sky(frame):
+    """The scene's sky as the add-on's Solid mode draws it (solid_sky.py, tools/sky.py's default): the fog color
+    everywhere (linear), and with the Solid sky the sun's disc and glow over it: its direction (the sun lamp's compass
+    direction, solid_sky.SUN_HEIGHT degrees up, in the frame's axes), color, the cosines of the angle where its disc is
+    whole and where it starts, its brightness over the sky, and its glow's (strength, width) terms. None for a scene
+    with no fog color (the Earth's maps, an object scene)."""
+    scene = bpy.context.scene
+    if "fog_color" not in scene:
+        return None
+    solid_sky = importlib.import_module("eternal_return.solid_sky")
+    out = {"color": [float(c) for c in tuple(scene["fog_color"])[:3]], "sun": None}
+    sun = solid_sky.sun_object(scene)
+    if sun is not None and bpy.data.collections.get(solid_sky.COLLECTION) is not None:
+        toward = sun.matrix_world.to_3x3().col[2]
+        azimuth, height = math.atan2(toward.y, toward.x), math.radians(solid_sky.SUN_HEIGHT)
+        direction = mathutils.Vector((math.cos(height) * math.cos(azimuth), math.cos(height) * math.sin(azimuth),
+                                      math.sin(height)))
+        direction = frame.to_3x3().normalized().transposed() @ direction
+        radius, edge = math.radians(solid_sky.SUN_RADIUS), math.radians(solid_sky.SUN_EDGE)
+        out["sun"] = {"direction": list(direction.normalized()), "color": [float(c) for c in sun.data.color],
+                      "whole": math.cos(radius - edge), "starts": math.cos(radius + edge),
+                      "brightness": float(solid_sky.SUN_BRIGHTNESS), "glow": [list(g) for g in solid_sky.GLOW]}
+    return out
 
 
 def flight(frame):
