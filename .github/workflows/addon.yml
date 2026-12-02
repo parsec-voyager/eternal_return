@@ -54,6 +54,7 @@ jobs:
       - name: Manifest valid, extension built for every platform
         run: |
           "$BLENDER" -b --factory-startup --command extension validate eternal_return
+          mkdir -p "$RUNNER_TEMP/dist"
           "$BLENDER" -b --factory-startup --command extension build --split-platforms --source-dir eternal_return --output-dir "$RUNNER_TEMP/dist"
           ls -l "$RUNNER_TEMP/dist"
 
