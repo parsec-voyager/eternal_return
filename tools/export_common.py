@@ -31,7 +31,17 @@ def flight(frame):
         "mass": float(physics.mass), "drag_coefficient": float(physics.drag_coefficient),
         "air_density": float(physics.air_density), "reference_area": float(physics.reference_area),
         "gravity": float(physics.gravity),
+        # The click (the add-on's center click: select what the view points at), a one-way control
+        "click": None if axes.click == "none" else int(axes.click),
+        "click_invert": bool(controls.click_invert), "click_centered": bool(controls.click_centered),
+        "click_deadzone": float(controls.click_deadzone) / 100.0,
+        "auto_scale_mesh": bool(controls.auto_scale_mesh),
+        "drone_scale": max(drone.matrix_world.to_scale()) if drone is not None else 1.0,
     }
+    if camera is not None:
+        lens = camera.data
+        out["lens"] = {"lens": float(lens.lens), "sensor": float(lens.sensor_width), "fit": str(lens.sensor_fit),
+                       "aspect": scene.render.resolution_x / max(scene.render.resolution_y, 1)}
     if camera is not None:
         out["camera_rotation"] = list((rotation(frame).transposed() @ rotation(camera.matrix_world)).to_quaternion())
     if drone is not None and camera is not None:

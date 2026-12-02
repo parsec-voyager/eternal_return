@@ -6,9 +6,11 @@ palette's color for its size's power of two, cycling as the drone flies through 
 paints), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
 triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them), each object's in turn
 (order, and each object's count of them).
-    Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>]
+    Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>] [--start x,y,z --look x,y,z]
 Writes <name>.scene.json, <name>.glb and <name>.triangles in the folder (the name: the file's, by default). The drone's
-rig (its Drone and camera and what hangs on them) and hidden objects are left out.
+rig (its Drone and camera and what hangs on them) and hidden objects are left out. --start and --look (world units)
+start the drone there looking at that point, in place of where the scene's camera is, the object whose origin is
+nearest that point selected (auto scale measures to it).
 """
 
 import json
@@ -44,6 +46,10 @@ def rig_objects(scene):
 
 def main():
     arguments = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    point = lambda flag: (mathutils.Vector([float(c) for c in arguments[arguments.index(flag) + 1].split(",")])
+                          if flag in arguments else None)
+    start, look = point("--start"), point("--look")
+    arguments = [a for i, a in enumerate(arguments) if not a.startswith("--") and (i == 0 or not arguments[i - 1].startswith("--"))]
     folder = arguments[0]
     name = arguments[1] if len(arguments) > 1 else os.path.splitext(os.path.basename(bpy.data.filepath))[0]
     scene = bpy.context.scene
@@ -90,6 +96,13 @@ def main():
         "camera": None if camera is None else list(camera.matrix_world.translation),
         "flight": export_common.flight(mathutils.Matrix.Identity(4)),
     }
+    if start is not None and look is not None:
+        data["camera"] = list(start)
+        data["flight"]["camera_rotation"] = list((look - start).to_track_quat("-Z", "Y"))
+        # Selected at the start (auto scale measures to it): the object whose origin is nearest what the drone looks
+        # at, the biggest of those there
+        near = lambda n: ((mathutils.Vector(entries[n]["location"]) - look).length, -entries[n]["size"])
+        data["selected"] = min(entries, key=near)
     with open(os.path.join(folder, name + ".scene.json"), "w") as f:
         json.dump(data, f)
     print(f"EXPORT {name}: {len(objects)} objects, {len(triangles)} triangles, {os.path.getsize(glb)} bytes of glTF")
