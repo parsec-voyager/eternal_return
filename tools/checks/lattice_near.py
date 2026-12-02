@@ -1,7 +1,6 @@
 """Recorded floor builds' levels (tools/probes/record_builds.py: surface_substitution.built_level's), their corners and
 edges near their builds' centers (parts_substitution.lattice_near(): what a substitution map's 3D frames stand on)
-found by the core alone (core_near(): on a smooth chart too, with a core that has LEVEL_SMOOTH) and the way a smooth
-chart's were found before it (core_given(): the copies' places and normals worked out by the Python, the rest by the
+found by the core alone (core_near(): on a smooth chart too) and the way a smooth chart's were found before it (core_given(): the copies' places and normals worked out by the Python, the rest by the
 core), the two answers held against each other. On a flat chart both ways are the core's alone.
 
     <Blender's python> -I tools/checks/lattice_near.py --core <folder> <folder of recordings> [...]
@@ -19,6 +18,7 @@ to 1e-8. The frames' vertices are float32 from the level's middle corner, some 6
 FAIL at the end, with which charts were met and what each way costs.
 """
 
+import contextlib
 import copy
 import importlib
 import os
@@ -35,16 +35,16 @@ REACHES = (13.0, 34.0)
 PLACES, NORMALS, SLOPES = 1e-7, 1e-9, 1e-6
 
 
-class _Without:
-    """The core's module as the way before it saw it: without LEVEL_SMOOTH"""
-
-    def __init__(self, native):
-        self._native = native
-
-    def __getattr__(self, name):
-        if name == "LEVEL_SMOOTH":
-            raise AttributeError(name)
-        return getattr(self._native, name)
+@contextlib.contextmanager
+def _before(ps):
+    """lattice_near() the way before core_near(): core_near() handing back (as it does past int64), so the copies'
+    places and normals are worked out here and the rest by the core (core_given())"""
+    real = ps.core_near
+    ps.core_near = lambda *args, **kwargs: None
+    try:
+        yield
+    finally:
+        ps.core_near = real
 
 
 def near_apart(here, there, tile):
@@ -88,7 +88,7 @@ def main():
     ps = importlib.import_module(PACKAGE + ".parts_substitution")
     background.enabled = False
     native = ss._native
-    print(f"core {getattr(native, '__version__', None)}, smooth charts {getattr(native, 'LEVEL_SMOOTH', False)}")
+    print(f"core {getattr(native, '__version__', None)}")
     seconds = {"before": 0.0, "core": 0.0}
     levels = different = 0
     charts = {}
@@ -112,16 +112,13 @@ def main():
             level.reroot(ps.REROOT)
             for reach in REACHES:
                 answers = {}
-                for way, module in (("before", _Without(native)), ("core", native)):
-                    ss._native = module
-                    try:
+                for way in ("before", "core"):
+                    with _before(ps) if way == "before" else contextlib.nullcontext():
                         for _round in range(2):
                             own = copy.deepcopy(level)
                             start = time.perf_counter()
                             near = ps.lattice_near(world, faces, own, center, reach)
                             took = time.perf_counter() - start
-                    finally:
-                        ss._native = native
                     seconds[way] += took
                     answers[way] = (near, own)
                 levels += 1

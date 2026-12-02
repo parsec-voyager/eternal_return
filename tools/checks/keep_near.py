@@ -1,6 +1,6 @@
 """Recorded floor builds' levels (tools/probes/record_builds.py: surface_substitution.built_level's) kept near their
-builds' centers by the core (surface_substitution.Level.keep_near(): Rust, on a smooth chart too with a core that has
-LEVEL_SMOOTH) and by the Python alone, the two answers held against each other.
+builds' centers by the core (surface_substitution.Level.keep_near(): Rust, on a smooth chart too) and by the Python
+alone (as on a chart the core has no handle on), the two answers held against each other.
 
     <Blender's python> -I tools/checks/keep_near.py --core <folder> <folder of recordings> [...]
 
@@ -13,6 +13,7 @@ to 1e-9 of the level's tile (map units: its scale), its (u, v) to 1e-12. Also wh
 costs. PASS or FAIL at the end.
 """
 
+import contextlib
 import copy
 import importlib
 import math
@@ -29,16 +30,21 @@ PACKAGE = "eternal_return"
 WINDOW_SHARES = (1.0, 0.1)
 
 
-class _Without:
-    """The core's module as the Python alone sees it: without level_keep_near"""
+class _PythonOnly:
+    """Level.keep_near() by the Python alone, as on a chart the core has no handle on: the faces' and the chart's
+    core() answer None while it lasts"""
 
-    def __init__(self, native):
-        self._native = native
+    def __init__(self, faces, chart):
+        self.faces, self.chart = faces, chart
 
-    def __getattr__(self, name):
-        if name == "level_keep_near":
-            raise AttributeError(name)
-        return getattr(self._native, name)
+    def __enter__(self):
+        self.faces.core = lambda *args, **kwargs: None
+        if hasattr(self.chart, "core"):
+            self.chart.core = lambda *args, **kwargs: None
+
+    def __exit__(self, *_exc):
+        for obj in (self.faces, self.chart):
+            obj.__dict__.pop("core", None)
 
 
 def kept_apart(here, there):
@@ -79,7 +85,7 @@ def main():
     surface = importlib.import_module(PACKAGE + ".surface")
     background.enabled = False
     native = ss._native
-    print(f"core {getattr(native, '__version__', None)}, smooth charts {getattr(native, 'LEVEL_SMOOTH', False)}")
+    print(f"core {getattr(native, '__version__', None)}")
     seconds = {"python": 0.0, "core": 0.0}
     levels = different = 0
     charts = {}
@@ -105,16 +111,13 @@ def main():
                 centers = (ss.Centers(world, faces, below, center, window * ss.SLACK * 2.0)
                            if world.n >= ss.FLOAT_N else None)
                 answers = {}
-                for way, module in (("python", _Without(native)), ("core", native)):
-                    ss._native = module
-                    try:
+                for way in ("python", "core"):
+                    with _PythonOnly(faces, world.topology.chart) if way == "python" else contextlib.nullcontext():
                         for _round in range(2):
                             kept = copy.deepcopy(level)
                             start = time.perf_counter()
                             kept.keep_near(world, faces, centers, window, center)
                             took = time.perf_counter() - start
-                    finally:
-                        ss._native = native
                     seconds[way] += took
                     answers[way] = kept
                 levels += 1
