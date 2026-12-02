@@ -1,9 +1,9 @@
 """A Blender scene of objects (not a surface map) exported for a host without Python (the Rust engine's Godot host):
 its meshes as glTF (modifiers applied, geometry nodes included: their geometry, frozen; no materials: the host colors
 them), and beside it one JSON file: each object's place (world units, f64: the host draws every object about the
-camera, so a tiny one stays steady beside one 10^15 times its size) and size, the colors (each object takes the
-palette's color for its size's power of two, cycling as the drone flies through the scales: the strapwork maps'
-paints), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
+camera, so a tiny one stays steady beside one 10^15 times its size) and size, the colors (each object's own Object
+color, which the scene keeps; one without, Blender's default white, takes the palette's color for its size's power of
+two, cycling as the drone flies through the scales: the strapwork maps' paints), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
 triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them), each object's in turn
 (order, and each object's count of them).
     Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>] [--start x,y,z --look x,y,z]
@@ -28,11 +28,22 @@ import mathutils
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import export_common  # noqa: E402
 
-# The strapwork maps' paints (gold, blue, violet, red, green): an object's color by its size's power of two
+# The strapwork maps' paints (gold, blue, violet, red, green): the color by its size's power of two of an object with
+# no Object color of its own
 PALETTE = [[1.0, 0.645, 0.033, 1.0], [0.02, 0.515, 1.0, 1.0], [0.656, 0.02, 1.0, 1.0], [1.0, 0.136, 0.02, 1.0],
            [0.084, 1.0, 0.02, 1.0]]
 OUTLINE = [0.0, 0.0, 0.0, 1.0]
 BACKGROUND = [0.0, 0.0, 0.0, 1.0]
+
+
+def object_color(obj, level):
+    """The host's color for an object (sRGB, as Godot's materials take it): its Object color (linear in Blender), or
+    for one left at Blender's default white, the palette's for its size's power of two"""
+    color = list(obj.color)
+    if color[:3] == [1.0, 1.0, 1.0]:
+        return PALETTE[level % len(PALETTE)]
+    srgb = lambda x: 12.92 * x if x <= 0.0031308 else 1.055 * x ** (1.0 / 2.4) - 0.055
+    return [srgb(max(0.0, min(1.0, x))) for x in color[:3]] + [color[3]]
 
 
 def rig_objects(scene):
@@ -74,7 +85,7 @@ def main():
         size = max(evaluated.dimensions)
         level = round(math.log2(size)) if size > 0.0 else 0
         entries[o.name] = {"location": list(world.translation), "rotation": list(world.to_quaternion()), "size": size,
-                           "level": level, "color": PALETTE[level % len(PALETTE)],
+                           "level": level, "color": object_color(o, level),
                            "triangles": len(triangles) - before}
         evaluated.to_mesh_clear()
     # The meshes as glTF, each object a node by its name
