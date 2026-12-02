@@ -103,6 +103,10 @@ def main():
     bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", use_selection=True, export_apply=True,
                               export_materials="NONE", export_yup=True, export_cameras=False, export_lights=False,
                               export_animations=False)
+    # Kept as it is by Godot (the host reads the file itself, GltfDocument at run time): imported, an exported app (the
+    # Quest's APK) carries only Godot's own scene made of it, not the file, and the map loads without its objects
+    with open(glb + ".import", "w") as f:
+        f.write('[remap]\n\nimporter="keep"\n')
     with open(os.path.join(folder, name + ".triangles"), "wb") as f:
         for t in triangles:
             f.write(struct.pack("<9d", *t[0], *t[1], *t[2]))

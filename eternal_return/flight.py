@@ -1496,7 +1496,9 @@ class FlightFeatures:
 
         if scale_lens_clip:
             if bounded:
-                drone_camera.data.clip_start = max(self.get_lower_bound(), drone_camera.data.clip_start)
+                # Scaled with the drone too, never nearer than the lower bound: kept where it was, scaling the drone
+                # down left it far out in the drone's own meters, cutting away everything near
+                drone_camera.data.clip_start = max(self.get_lower_bound(), drone_camera.data.clip_start * scale_factor)
 
             else:
                 drone_camera.data.clip_start *= scale_factor
