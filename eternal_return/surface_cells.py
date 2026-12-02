@@ -156,14 +156,10 @@ class CellLevel(SS.Level):
 
 def core_tiles(world, level, M, center, window, start):
     """tiles()' walk by the core (Rust: cells.rs, the same faces, roots and cells, without Python's lock: the walk was
-    some three tenths of a cells floor build), its cells set in level: True, or False without a core that has it"""
-    native = getattr(surface._native, "surface_cells", None)
+    some three tenths of a cells floor build), its cells set in level: True, or False on a chart it has no core for"""
+    native = surface._native.surface_cells
     top = world.topology
-    if native is None:
-        return False
     mesh, handle = top.core_mesh(), world.core()
-    if mesh is None or handle is None:
-        return False
     asked = (M, float(level.scale), tuple(float(c) for c in center), float(window), CELL_REACH,
              (int(start[0]), int(start[1]), int(start[2])))
     if top.chart.flat_cells:

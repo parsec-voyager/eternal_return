@@ -67,10 +67,8 @@ except ImportError:          # tests import it by itself
     import sphere
     import tiling
     from cyclotomic import q_add, q_mul, q_scale
-try:
-    from eternal_return_core import _native
-except ImportError:
-    _native = None
+# The engine in Rust (the eternal_return_core wheel's, which the add-on ships)
+from eternal_return_core import _native
 
 PROPERTY = "surface"
 STATE = "surface_state"
@@ -747,22 +745,19 @@ class Topology:
 
     def core_mesh(self):
         """The core's mesh (Rust: each face's corners, its sides' edges, and the chart's bounds a walk sizes a face's
-        grid by), made once; None without a core that has it"""
+        grid by), made once"""
         found = self.__dict__.get("_core_mesh", False)
         if found is False:
-            make = getattr(_native, "MeshTopology", None)
             floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
-            more = {}
-            if getattr(_native, "surface_below", None) is not None:
-                # For the point below: each face's ball, and the search's own polynomials (a smooth chart's) or the
-                # vertices (a flat one's patches)
-                more = dict(middle=floats(self.middle), radius=floats(self.radius))
-                if self.chart.flat_cells:
-                    more["positions"] = floats(self.positions)
-                else:
-                    more.update(search_order=int(self.chart.order), search_patches=floats(self.chart._search_patches()))
-            found = None if make is None else make([list(c) for c in self.corners], floats(self.sigma_lo),
-                                                   floats(self.sigma_hi), floats(self.chart.bend_norms()), **more)
+            # For the point below: each face's ball, and the search's own polynomials (a smooth chart's) or the
+            # vertices (a flat one's patches)
+            more = dict(middle=floats(self.middle), radius=floats(self.radius))
+            if self.chart.flat_cells:
+                more["positions"] = floats(self.positions)
+            else:
+                more.update(search_order=int(self.chart.order), search_patches=floats(self.chart._search_patches()))
+            found = _native.MeshTopology([list(c) for c in self.corners], floats(self.sigma_lo), floats(self.sigma_hi),
+                                         floats(self.chart.bend_norms()), **more)
             self._core_mesh = found
         return found
 
@@ -990,11 +985,10 @@ class World:
 
     def core(self):
         """The core's world (Rust: the anchor's exact point and the bases' offsets from it, kept as the points below
-        find them), made once; None without a core that has it"""
+        find them), made once"""
         found = self.__dict__.get("_core", False)
         if found is False:
-            make = getattr(_native, "SurfaceWorld", None)
-            found = self._core = None if make is None else make(self.N, self.rho, self.face, self.U, self.V)
+            found = self._core = _native.SurfaceWorld(self.N, self.rho, self.face, self.U, self.V)
         return found
 
     def anchor_point(self):
@@ -1246,18 +1240,14 @@ class Below:
 
     def from_core(self, world, p, start):
         """The walk by the core (Rust: below.rs, the anchor's exact point and the bases' offsets kept with the world,
-        the rest floats, without Python's lock): True if it found the point, False without a core that has it, or
-        where it leaves the search to the Python (a smooth chart's, by a border where no piece is regular). A dozen of
+        the rest floats, without Python's lock): True if it found the point, False where it leaves the search to the
+        Python (a smooth chart's, by a border where no piece is regular). A dozen of
         these a tick, the drone's and the 3D frames' points ahead, were a seventh of a smooth map's tick: a search of
         every face in Python for a point far from the anchor, then an exact point and a chart search for each face
         crossed."""
-        native = getattr(_native, "surface_below", None)
+        native = _native.surface_below
         top = world.topology
-        if native is None:
-            return False
         mesh, handle = top.core_mesh(), world.core()
-        if mesh is None or handle is None:
-            return False
         chart = top.chart
         point = tuple(float(c) for c in p)
         start = None if start is None else (int(start[0]), int(start[1]), int(start[2]))
@@ -1958,14 +1948,10 @@ def refine_smooth(corners, faces, near, chart, M, scale, at, bases):
 def core_floor(world, M, scale, camera, window, start, height):
     """build_floor()'s walk by the core (Rust: floor.rs, the same cells, split the same way, without Python's lock: a
     curved face's cells placed a face at a time through the chart's Python were most of a floor build): (corners (m,
-    3), sizes, faces, whether any cell split), or None without a core that has it"""
-    native = getattr(_native, "surface_floor", None)
+    3), sizes, faces, whether any cell split), or None where the chart has no core"""
+    native = _native.surface_floor
     top = world.topology
-    if native is None:
-        return None
     mesh, handle = top.core_mesh(), world.core()
-    if mesh is None or handle is None:
-        return None
     asked = (M, float(scale), tuple((np.asarray(camera, dtype=float) / world.rho).tolist()), float(window),
              FLOOR_REACH, (int(start[0]), int(start[1]), int(start[2])), float(height), FLOOR_MAX_CELLS,
              FLOOR_FLATNESS, FLOOR_SPLITS)
@@ -2262,12 +2248,12 @@ class LocalLattice:
 
     def from_core(self, top, center, radius):
         """by_faces() and the edges by the core (Rust: the whole walk, its keys, places, normals, slopes, neighbors
-        and edges, without Python's lock), its keys a CoreKeys: True if it did, False without a core that has it, on a
-        chart it hasn't (a flat one), or where it can't (a corner its chart leaves to the Python). The keys made one by
-        one in Python, a laid-out map's instanced frames spent most of their builds here."""
-        native = getattr(_native, "mesh_lattice_near", None)
+        and edges, without Python's lock), its keys a CoreKeys: True if it did, False on a chart it hasn't (a flat
+        one), or where it can't (a corner its chart leaves to the Python). The keys made one by one in Python, a
+        laid-out map's instanced frames spent most of their builds here."""
+        native = _native.mesh_lattice_near
         chart = top.chart
-        core = chart.core() if native is not None and hasattr(chart, "_core_ask") else None
+        core = chart.core() if hasattr(chart, "_core_ask") else None
         mesh = top.core_mesh() if core is not None else None
         if mesh is None:
             return False
@@ -2763,15 +2749,11 @@ def add_levels(world, camera, q, h, windows, levels, settings, shape, phases, pl
 def core_giant_level(world, level, pieces, camera, window, shape, settings, phases):
     """A giant level's pieces (each one's kind and keys, add_levels()'s) worked out and cut to the window by the core
     (Rust: giant.rs, what each stands on as piece_stand() works it out, then the pieces, without Python's lock: the
-    stands in Fractions were some three fifths of a giant window's build), as giant_faces() gives them; None without a
-    core that has it"""
-    native = getattr(_native, "giant_level", None)
+    stands in Fractions were some three fifths of a giant window's build), as giant_faces() gives them; None for a
+    chart the core hasn't"""
+    native = _native.giant_level
     top = world.topology
-    if native is None or shape.native() is None:
-        return None
     mesh, handle = top.core_mesh(), world.core()
-    if mesh is None or handle is None:
-        return None
     asked = (shape.native(), world.across(level), np.array([kind for kind, _keys in pieces], dtype=np.int64),
              [key for _kind, keys in pieces for key in keys],
              np.array([len(keys) for _kind, keys in pieces], dtype=np.int64),

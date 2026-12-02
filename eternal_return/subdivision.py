@@ -54,14 +54,9 @@ import numpy as np
 
 from .cyclotomic import q_add, q_mul, q_scale, q_sub
 
-# The engine in Rust (the eternal_return_core wheel's), for the patches' arithmetic that's been moved there (poly_at(),
-# taylor_steps(), derivatives(), evaluate(), newton(), side_newton()): the same numbers to a float's last few bits
-# (numpy's matrix products round their sums in another order). A core that doesn't have a function yet (an older
-# wheel, or none) leaves the Python here to do it.
-try:
-    from eternal_return_core import _native
-except ImportError:
-    _native = None
+# The engine in Rust (the eternal_return_core wheel's, which the add-on ships): the patches' arithmetic (poly_at(),
+# taylor_steps(), derivatives(), evaluate(), newton(), side_newton()) and the smooth chart's own (SmoothChart)
+from eternal_return_core import _native
 
 
 def _floats(a):
@@ -1925,21 +1920,19 @@ class SubdivisionChart:
         found = self.__dict__.get("_core", False)
         if found is False:
             found = None
-            make = getattr(_native, "SmoothChart", None)
-            if make is not None:
-                schemes = {scheme.sides: self._patch_floats[scheme] for scheme in set(self.schemes)}
-                patch_of = lambda sides: None if sides not in schemes else (_floats(schemes[sides][0]), float(schemes[sides][1]))
-                whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
-                # Where normals are taken by extraordinary corners (off_corners()), for the core's level calls that
-                # work out normals themselves (a core without them: LEVEL_SMOOTH)
-                more = (dict(off_corners=(_floats(self._corner_uv), _floats(self._middle_uv), _floats(self._corner_nudge)))
-                        if getattr(_native, "LEVEL_SMOOTH", False) else {})
-                try:
-                    found = make(self.order, bool(self.border), whole(self.sides), np.ascontiguousarray(self.regular, dtype=bool).view(np.uint8),
-                                 _floats(self.C), _floats(self._side_normal), _floats(self._side_point), whole(self._beyond),
-                                 _floats(self._beyond_map), whole(self._beyond_side), patch_of(4), patch_of(3), **more)
-                except (TypeError, ValueError):
-                    found = None
+            schemes = {scheme.sides: self._patch_floats[scheme] for scheme in set(self.schemes)}
+            patch_of = lambda sides: None if sides not in schemes else (_floats(schemes[sides][0]), float(schemes[sides][1]))
+            whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
+            # Where normals are taken by extraordinary corners (off_corners()), for the core's level calls that
+            # work out normals themselves
+            more = dict(off_corners=(_floats(self._corner_uv), _floats(self._middle_uv), _floats(self._corner_nudge)))
+            try:
+                found = _native.SmoothChart(
+                    self.order, bool(self.border), whole(self.sides), np.ascontiguousarray(self.regular, dtype=bool).view(np.uint8),
+                    _floats(self.C), _floats(self._side_normal), _floats(self._side_point), whole(self._beyond),
+                    _floats(self._beyond_map), whole(self._beyond_side), patch_of(4), patch_of(3), **more)
+            except (TypeError, ValueError):
+                found = None
             # The trees' shapes as the core numbers them (kept here, so they stay), and one giver at a time
             self._core_shapes, self._core_shape_of, self._core_lock = [], {}, threading.Lock()
             self._core = found
@@ -2031,7 +2024,7 @@ class SubdivisionChart:
         tree, the patch's polynomial in Q(sqrt 5) and each difference rounded once, without Python's lock or its
         Fractions: placing its faces' roots was 85% of a smooth Penrose map's giant frames); None without it"""
         core = self.core()
-        if core is None or getattr(core, "exact_offset", None) is None:
+        if core is None:
             return None
         return np.array(self._core_ask(core, lambda: core.exact_offset(int(f), as_q(u), as_q(v), anchor, int(n), float(rho))))
 
@@ -2832,38 +2825,18 @@ def big(value):
 
 
 def evaluate(E, d, du=0, dv=0):
-    """An expansion E (n, n, 3) at the offset d (2,), or its derivative (evaluate_here(), by the core when it has it)"""
-    at = getattr(_native, "patch_evaluate", None)
-    if at is None:
-        return evaluate_here(E, d, du, dv)
-    return np.array(at(_floats(E), len(E), float(d[0]), float(d[1]), du, dv))
+    """An expansion E (n, n, 3) at the offset d (2,), or its derivative, by the core"""
+    return np.array(_native.patch_evaluate(_floats(E), len(E), float(d[0]), float(d[1]), du, dv))
 
-
-def evaluate_here(E, d, du=0, dv=0):
-    """An expansion E (n, n, 3) at the offset d (2,), or its derivative"""
-    total = np.zeros(3)
-    n = len(E)
-    for a in range(du, n):
-        for b in range(dv, n):
-            if a + b == 0:
-                continue
-            k = math.perm(a, du) * math.perm(b, dv) * d[0] ** (a - du) * d[1] ** (b - dv)
-            if k:
-                total = total + k * E[a][b]
-    return total
-
-
-_shift_tables = {}
 
 
 def poly_at(u, v, a, b, C):
     """Polynomials' (d/du)^a (d/dv)^b at the points (u, v) (arrays of one shape): C one patch's coefficients (n, n, 3)
-    or each point's own (..., n, n, 3); (..., 3). By the core when it has it (one pass over the points, no arrays of
-    powers), else poly_sum() of the points' powers."""
+    or each point's own (..., n, n, 3); (..., 3). By the core (one pass over the points, no arrays of powers) when
+    the points and coefficients are shaped as it takes them, else poly_sum() of the points' powers."""
     n = C.shape[-3]
-    at = getattr(_native, "patch_values", None)
-    if at is not None and np.shape(u) == np.shape(v) and (C.ndim == 3 or C.shape[:-3] == np.shape(u)):
-        out = np.frombuffer(at(_floats(C), n, _floats(u), _floats(v), a, b), dtype=np.float64)
+    if np.shape(u) == np.shape(v) and (C.ndim == 3 or C.shape[:-3] == np.shape(u)):
+        out = np.frombuffer(_native.patch_values(_floats(C), n, _floats(u), _floats(v), a, b), dtype=np.float64)
         return out.reshape(np.shape(u) + (3,))
     return poly_sum(powers(u, a, n), powers(v, b, n), C)
 
@@ -2882,151 +2855,37 @@ def poly_sum(pu, pv, C):
 
 
 def taylor_steps(C, ur, vr, du, dv, small):
-    """taylor_steps_here() by the core when it has it (each patch's expansion, then each offset's sum, in one pass:
-    no arrays of the offsets' powers)"""
-    steps = getattr(_native, "patch_taylor_steps", None)
-    if steps is None or not len(C):
-        return taylor_steps_here(C, ur, vr, du, dv, small)
+    """Polynomial patches' points at (ur + small du, vr + small dv) from their points at (ur, vr), over small, by the
+    core: C (t, n, n, 3) each patch's coefficients of u^i v^j, ur and vr (t,), du and dv (t, ...); (t, ..., 3). By the
+    patch's Taylor expansion about (ur, vr) in one pass, each offset's sum without arrays of its powers."""
+    if not len(C):
+        return np.zeros(du.shape + (3,))
     m = len(C)
     per = int(np.prod(du.shape[1:], dtype=np.int64))
-    out = steps(_floats(C), C.shape[1], _floats(ur), _floats(vr), _floats(du.reshape(m, -1)),
-                _floats(dv.reshape(m, -1)), per, float(small))
+    out = _native.patch_taylor_steps(_floats(C), C.shape[1], _floats(ur), _floats(vr), _floats(du.reshape(m, -1)),
+                                     _floats(dv.reshape(m, -1)), per, float(small))
     return np.frombuffer(out, dtype=np.float64).reshape(du.shape + (3,))
 
 
-def taylor_steps_here(C, ur, vr, du, dv, small):
-    """Polynomial patches' points at (ur + small du, vr + small dv) from their points at (ur, vr), over small: C (t, n,
-    n, 3) each patch's coefficients of u^i v^j, ur and vr (t,), du and dv (t, ...); (t, ..., 3). By the patch's Taylor
-    expansion about (ur, vr), T[t, a, b] = sum over i >= a, j >= b of C[i, j] binom(i, a) ur^(i - a) binom(j, b)
-    vr^(j - b) (in numpy alone: a worker thread's Python loops here kept the main thread waiting for Python's lock), as
-    two matrix products, over i, then over j (as one einsum of three, numpy looped over all six indices one by one, 20
-    times as long, most of a smooth map's level builds); then the sum over a, b of d_u^a d_v^b small^(a + b - 1) T[a, b]
-    (not the constant term), as two matrix products too: the terms with a >= 1,
-    small^(a - 1) d_u^a times small^b d_v^b, and those with a = 0, small^(b - 1) d_v^b (term by term, 16 products of
-    every tile's offsets, it was half a level's build), never over small, which a level deep enough makes subnormal
-    or 0."""
-    m, n = len(C), C.shape[1]
-    by_i = (shift_matrices(ur, n) @ np.reshape(C, (m, n, n * 3))).reshape(m, n, n, 3)
-    T = (shift_matrices(vr, n) @ by_i.transpose(0, 2, 1, 3).reshape(m, n, n * 3)).reshape(m, n, n, 3).transpose(
-        0, 2, 1, 3)
-    flat_u, flat_v = du.reshape(m, -1), dv.reshape(m, -1)
-    pu = np.zeros(flat_u.shape + (n,))
-    pv = np.empty(flat_v.shape + (n,))
-    pv1 = np.zeros(flat_v.shape + (n,))
-    pu[..., 1] = flat_u
-    pv[..., 0] = 1.0
-    pv1[..., 1] = flat_v
-    for j in range(1, n):
-        pv[..., j] = pv[..., j - 1] * flat_v * small
-        if j >= 2:
-            pu[..., j] = pu[..., j - 1] * flat_u * small
-            pv1[..., j] = pv1[..., j - 1] * flat_v * small
-    by_a = (pv @ T.transpose(0, 2, 1, 3).reshape(m, n, n * 3)).reshape(flat_u.shape + (n, 3))
-    return (np.einsum("tqa,tqac->tqc", pu, by_a) + pv1 @ T[:, 0]).reshape(du.shape + (3,))
-
-
-def shift_matrices(x, n):
-    """For each x (t,): the matrix (n, n) taking a polynomial's coefficients of powers of t to those of powers of
-    (t - x): [a][i] = binom(i, a) x^(i - a), i >= a"""
-    found = _shift_tables.get(n)
-    if found is None:
-        i, a = np.meshgrid(np.arange(n), np.arange(n), indexing="xy")
-        found = _shift_tables[n] = (np.where(i >= a, [[math.comb(int(ii), int(aa)) if ii >= aa else 0 for ii in range(n)]
-                                                      for aa in range(n)], 0), np.clip(i - a, 0, None), i >= a)
-    comb, power, keep = found
-    x = np.asarray(x, dtype=float)
-    powers_ = x[:, None] ** np.arange(n)[None, :]                     # (t, n)
-    return np.where(keep[None], comb[None] * powers_[:, power], 0.0)
-
-
 def derivatives(E, d):
-    """derivatives_here() by the core when it has it"""
-    at = getattr(_native, "patch_derivatives", None)
-    if at is None:
-        return derivatives_here(E, d)
-    return np.frombuffer(at(_floats(E), len(E), float(d[0]), float(d[1])), dtype=np.float64).reshape(3, 3, 3)
-
-
-def derivatives_here(E, d):
     """An expansion E (n, n, 3) at the offset d: its value (less its constant term) and its derivatives up to the
-    second, D[i, j] = d^(i + j) / du^i dv^j, (3, 3, 3), in one product (term by term, a smooth map's Newton steps for
-    the point below took most of its tick)"""
-    n = len(E)
-    E = np.asarray(E, dtype=float)
-    if E[0, 0].any():
-        E = E.copy()
-        E[0, 0] = 0.0
-    return np.einsum("ia,jb,abk->ijk", _powers3(d[0], n), _powers3(d[1], n), E)
-
-
-def _powers3(t, n):
-    """(1, t, t^2, ...) and its first and second derivatives, (3, n)"""
-    out = np.zeros((3, n))
-    p = 1.0
-    for k in range(n):
-        out[0, k] = p
-        p *= t
-    for k in range(1, n):
-        out[1, k] = k * out[0, k - 1]
-    for k in range(2, n):
-        out[2, k] = k * (k - 1) * out[0, k - 2]
-    return out
+    second, D[i, j] = d^(i + j) / du^i dv^j, (3, 3, 3), by the core (a smooth map's Newton steps for the point below
+    took most of its tick in numpy)"""
+    return np.frombuffer(_native.patch_derivatives(_floats(E), len(E), float(d[0]), float(d[1])),
+                         dtype=np.float64).reshape(3, 3, 3)
 
 
 def newton(E, r, d):
-    """newton_here() by the core when it has it (a dozen steps of a few dozen products each: numpy's calls for them
-    were most of the point below's time on a smooth map)"""
-    nearest = getattr(_native, "patch_newton", None)
-    if nearest is None:
-        return newton_here(E, r, d)
-    return np.array(nearest(_floats(E), len(E), tuple(float(x) for x in r), float(d[0]), float(d[1])))
-
-
-def newton_here(E, r, d):
-    """The offset d nearest r on an expansion's whole patch: Newton's steps from d (Gauss-Newton's when the full step
-    wouldn't descend)"""
-    for _ in range(NEWTON_STEPS):
-        D = derivatives_here(E, d)
-        e = D[0, 0] - r
-        u, v = D[1, 0], D[0, 1]
-        uu, uv, vv = D[2, 0], D[1, 1], D[0, 2]
-        g = np.array([u @ e, v @ e])
-        G = np.array([[u @ u, u @ v], [u @ v, v @ v]])
-        H = G + np.array([[uu @ e, uv @ e], [uv @ e, vv @ e]])
-        step = None
-        if np.linalg.det(H) > 0.0 and H[0, 0] > 0.0:
-            step = -np.linalg.solve(H, g)
-        if step is None or not np.all(np.isfinite(step)):
-            step = -np.linalg.lstsq(G, g, rcond=None)[0]
-        d = d + step
-        if not (abs(step[0]) > 1e-15 * (1.0 + abs(d[0])) or abs(step[1]) > 1e-15 * (1.0 + abs(d[1]))):
-            break
-    return d
+    """The offset d nearest r on an expansion's whole patch, by the core: Newton's steps from d (Gauss-Newton's when the
+    full step wouldn't descend; a dozen steps of a few dozen products each, which numpy's calls made most of the point
+    below's time on a smooth map)"""
+    return np.array(_native.patch_newton(_floats(E), len(E), tuple(float(x) for x in r), float(d[0]), float(d[1])))
 
 
 def side_newton(E, r, origin, direction, lo, hi, t):
-    """side_newton_here() by the core when it has it"""
-    nearest = getattr(_native, "patch_side_newton", None)
-    if nearest is None:
-        return side_newton_here(E, r, origin, direction, lo, hi, t)
-    return nearest(_floats(E), len(E), tuple(float(x) for x in r), tuple(float(x) for x in origin),
-                   tuple(float(x) for x in direction), float(lo), float(hi), float(t))
+    """The point nearest r along a side of the face (offsets origin + t direction, t within [lo, hi]), by the core: its
+    parameter t, Newton's steps from t"""
+    return _native.patch_side_newton(_floats(E), len(E), tuple(float(x) for x in r), tuple(float(x) for x in origin),
+                                     tuple(float(x) for x in direction), float(lo), float(hi), float(t))
 
 
-def side_newton_here(E, r, origin, direction, lo, hi, t):
-    """The point nearest r along a side of the face (offsets origin + t direction, t within [lo, hi]): its parameter
-    t, Newton's steps from t"""
-    du, dv = direction
-    for _ in range(NEWTON_STEPS):
-        d = origin + t * direction
-        D = derivatives_here(E, d)
-        e = D[0, 0] - r
-        first = du * D[1, 0] + dv * D[0, 1]
-        second = du * du * D[2, 0] + 2 * du * dv * D[1, 1] + dv * dv * D[0, 2]
-        g, h = float(first @ e), float(first @ first + second @ e)
-        step = -g / h if h > 0.0 else -g / max(float(first @ first), 1e-300)
-        new = min(max(t + step, lo), hi)
-        if not abs(new - t) > 1e-15 * (1.0 + abs(t)):
-            return new
-        t = new
-    return t

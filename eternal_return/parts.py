@@ -516,17 +516,14 @@ class Shape:
         self.reach = np.array(self.reach)
 
     def native(self):
-        """The core's handle on these solids (Rust: pieces.rs's Shape, for core_faces()), made once; None with a
-        core that hasn't it"""
+        """The core's handle on these solids (Rust: pieces.rs's Shape, for core_faces()), made once"""
         found = self.__dict__.get("_native", False)
         if found is False:
-            found = None
-            make = getattr(tiling._native, "PiecesShape", None)
-            if make is not None:
-                row = lambda values: np.ascontiguousarray(values, dtype=np.float64)
-                found = make([(kind, index, row(face)) for kind in (0, 1) for face, index in self.faces[kind]],
-                             [(kind, prism.a, prism.b, row(prism.polygon), prism.low, prism.high)
-                              for kind in (0, 1) for prism in self.prisms[kind]], self.meet, self.heights[0])
+            row = lambda values: np.ascontiguousarray(values, dtype=np.float64)
+            found = tiling._native.PiecesShape(
+                [(kind, index, row(face)) for kind in (0, 1) for face, index in self.faces[kind]],
+                [(kind, prism.a, prism.b, row(prism.polygon), prism.low, prism.high)
+                 for kind in (0, 1) for prism in self.prisms[kind]], self.meet, self.heights[0])
             self._native = found
         return found
 
@@ -833,12 +830,9 @@ def foot_stretch(shape, slope):
 
 def core_lay_out(inner, neighbors, edges, middle, points, normals, shape, slopes):
     """LaidOut.lay_out()'s arithmetic by the core (Rust: layout.rs, without Python's lock): (the vertex pieces' sizes,
-    frames and places, the middle's index among them, the edge pieces' scales, frames, places, lengths, ups and tops),
-    or None without a core that has it. On a substitution map's worker threads, the numpy of a few thousand pieces held
-    Python's lock from the tick."""
-    native = getattr(tiling._native, "lay_out_pieces", None)
-    if native is None:
-        return None
+    frames and places, the middle's index among them, the edge pieces' scales, frames, places, lengths, ups and tops).
+    On a substitution map's worker threads, the numpy of a few thousand pieces held Python's lock from the tick."""
+    native = tiling._native.lay_out_pieces
     floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
     whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
     found = native(floats(points), floats(normals), whole(inner), whole(neighbors), int(neighbors.shape[1]),
@@ -866,36 +860,7 @@ class LaidOut:
         nb = neighbors[inner]
         found = core_lay_out(inner, neighbors, edges, middle, points, normals, shape,
                              slopes if _has(settings, "vertex") else None)
-        if found is not None:
-            sizes_v, frames_v, places_v, at, self.edge_scales, frames_e, places_e, lengths, ups_e, tops_e = found
-        else:
-            # A vertex's size: the mean distance to its neighbors
-            valid = nb >= 0
-            gaps = np.linalg.norm(points[np.where(valid, nb, 0)] - points[inner][:, None, :], axis=2)
-            sizes_v = np.sum(np.where(valid, gaps, 0.0), axis=1) / np.maximum(valid.sum(axis=1), 1)
-            toward = points[nb[:, 0]] - points[inner]
-            frames_v = upright_frames(toward, normals[inner])
-            places_v = points[inner]
-            if slopes is not None and _has(settings, "vertex"):
-                stretch = foot_stretch(shape, slopes[inner])
-                if np.any(stretch != 1.0):
-                    # Along z about the top: z' = top + (z - top) stretch
-                    frames_v = frames_v.copy()
-                    frames_v[:, :, 2] *= stretch[:, None]
-                    places_v = places_v + ((1.0 - stretch) * shape.heights[0] * sizes_v)[:, None] * normals[inner]
-            at = int(np.flatnonzero(inner == middle)[0])
-            i, j = edges[:, 0], edges[:, 1]
-            # Each edge's ends' vertex sizes over its length (edges join inner points, which have sizes)
-            size_of = np.zeros(len(points))
-            size_of[inner] = sizes_v
-            lengths = np.linalg.norm(points[j] - points[i], axis=1)
-            self.edge_scales = np.stack([size_of[i], size_of[j]], axis=1) / lengths[:, None]
-            frames_e, places_e, lengths = edge_frames(points[i], points[j], normals[i], normals[j], shape.meet,
-                                                      self.edge_scales)
-            ups_e = normals[i] + normals[j]
-            ups_e /= np.linalg.norm(ups_e, axis=1, keepdims=True)
-            # Its height in its sizes: z is in its ends' vertex sizes, the size in edge lengths
-            tops_e = shape.heights[1] * 0.5 * (self.edge_scales[:, 0] + self.edge_scales[:, 1])
+        sizes_v, frames_v, places_v, at, self.edge_scales, frames_e, places_e, lengths, ups_e, tops_e = found
         self.center_frame = (points[inner][at], normals[inner][at], float(sizes_v[at]))
         i, j = edges[:, 0], edges[:, 1]
         blocks = []
@@ -1453,15 +1418,6 @@ class View:
         self.axes, self.build = axes, build
         self.tangents = [math.tan(min(math.atan(t) + VIEW_ROOM, VIEW_WIDEST)) for t in tangents]
 
-    def sees(self, points, eye, window):
-        """Which of points ((n, 3)) the view sees from eye, as far as window (past it, past the clip end, nothing's
-        drawn, and a coarse level's "ahead" of its cells reaches far past it)"""
-        local = (points - eye) @ self.axes
-        depth = -local[:, 2]
-        return ((depth > 0.0) & (np.abs(local[:, 0]) <= depth * self.tangents[0])
-                & (np.abs(local[:, 1]) <= depth * self.tangents[1])
-                & (np.einsum("ij,ij->i", local, local) <= window * window))
-
     def turned(self, axes):
         """How far this view is turned from a camera turned as axes (like self.axes): its axis's or its up's turn,
         radians"""
@@ -1485,20 +1441,12 @@ def aim(level_obj, built, camera, window, view):
         if view.turned(axes) + moved / max(nearest, 1e-300) <= VIEW_TURN:
             return
     built.aimed = (camera, view.axes)
-    native = getattr(tiling._native, "view_shown", None)
-    if native is not None:
-        # (The core: ten thousand pieces' numpy a few times a second was a twentieth of a smooth map's tick)
-        floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
-        steps = np.frombuffer(native(floats(built.distance_points), tuple(float(c) for c in camera), floats(view.axes),
-                                     (float(view.tangents[0]), float(view.tangents[1])), float(window),
-                                     tuple(float(c) for c in built.center_point), tuple(float(c) for c in up),
-                                     float(view.build * built.cell), FADE_STEPS), dtype=np.int16)
-    else:
-        # Along the level from the point below the camera
-        along = built.distance_points - (camera - height * up)
-        along -= np.outer(along @ up, up)
-        near = np.einsum("ij,ij->i", along, along) <= (view.build * built.cell) ** 2
-        steps = np.where(near | view.sees(built.distance_points, camera, window), FADE_STEPS, 0).astype(np.int16)
+    # By the core (ten thousand pieces' numpy a few times a second was a twentieth of a smooth map's tick)
+    floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
+    steps = np.frombuffer(tiling._native.view_shown(
+        floats(built.distance_points), tuple(float(c) for c in camera), floats(view.axes),
+        (float(view.tangents[0]), float(view.tangents[1])), float(window), tuple(float(c) for c in built.center_point),
+        tuple(float(c) for c in up), float(view.build * built.cell), FADE_STEPS), dtype=np.int16)
     if built.written is not None and np.array_equal(steps, built.written):
         return
     built.written = steps
@@ -1537,12 +1485,12 @@ class ExactFaces:
         """Its faces split at the cubes of half side fine, 4 fine, 16 fine... under window round the camera (the core's
         split_shells()): a mesh's corners are float32 from its middle, good to 2^-24 of how far they are, and a window
         wider than the view has faces passing the camera with corners far off; split, a face's part near the camera
-        has its corners near. As it is without a core (level_windows() then keeps windows as wide as the view)."""
-        split = getattr(tiling._native, "split_shells", None)
-        if split is None or not fine < window or not len(self.sizes):
+        has its corners near."""
+        if not fine < window or not len(self.sizes):
             return self
-        corners, sizes, of = split(np.ascontiguousarray(self.corners, dtype=np.float64),
-                                   np.ascontiguousarray(self.sizes, dtype=np.int64), float(fine), float(window))
+        corners, sizes, of = tiling._native.split_shells(np.ascontiguousarray(self.corners, dtype=np.float64),
+                                                         np.ascontiguousarray(self.sizes, dtype=np.int64), float(fine),
+                                                         float(window))
         return ExactFaces(self.level, np.frombuffer(corners, dtype=np.float64).reshape(-1, 3),
                           np.frombuffer(sizes, dtype=np.int64), self.colors[np.frombuffer(of, dtype=np.int64)])
 
@@ -1615,10 +1563,8 @@ def view_growth(rate):
 def level_windows(lattice, world, levels, window, rate, below):
     """Each giant level's window (map units) and its cells' size where the drone is (below), as the levels are asked
     (level -> window, level -> size): LEVEL_CELLS of its cells, or the view's window (window) times views, whichever is
-    less, and never less than the view's; as wide as the view without a core to split faces (ExactFaces.split())"""
+    less, and never less than the view's (its faces split near the camera: ExactFaces.split())"""
     sizes = {k: float(size) for k, size in lattice.cell_sizes(world, levels, below).items()}
-    if getattr(tiling._native, "split_shells", None) is None:
-        return {k: window for k in levels}, sizes
     views = min(max(view_growth(rate) ** 2, VIEWS_LEAST), VIEWS_MOST)
     return {k: max(window, min(LEVEL_CELLS * sizes[k], views * window)) for k in levels}, sizes
 

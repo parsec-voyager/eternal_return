@@ -55,12 +55,9 @@ from . import tiling
 from .cyclotomic import RING10 as RING, float_sqrt, q_add, q_div, q_mul, q_sub
 from .motif import Edges, Hankin, Pieces
 
-# The engine in Rust (the eternal_return_core wheel's), for what's been moved there (level_below()'s tiles). A core
-# that doesn't have a function yet (an older wheel, or none) leaves the Python here to do it: the same arrays.
-try:
-    from eternal_return_core import _native
-except ImportError:
-    _native = None
+# The engine in Rust (the eternal_return_core wheel's, which the add-on ships). The Python here does what the core
+# leaves to it: a chart it has no core for, numbers past int64 (deep levels' places), cells it left.
+from eternal_return_core import _native
 
 PROPERTY = "surface_substitution"
 KIND = "rhomb_kind"
@@ -221,8 +218,7 @@ class Faces:
             return None
         if found is False:
             found = None
-            make = getattr(_native, "Surface", None)
-            if make is not None and len(self.q_ev_x) == len(top.corners):
+            if len(self.q_ev_x) == len(top.corners):
                 row = lambda a: np.ascontiguousarray(a, dtype=np.float64)
                 loops = np.array([v for c in top.corners for v in c], dtype=np.int64)
                 more = dict(polygon=self.polygon, side_normals=row(self.side_normals),
@@ -230,7 +226,7 @@ class Faces:
                 if top.chart_name != "bilinear":
                     more["flat"] = False
                 try:
-                    found = make(self.rule.name, row(top.positions), np.ascontiguousarray(top.sides, dtype=np.int64),
+                    found = _native.Surface(self.rule.name, row(top.positions), np.ascontiguousarray(top.sides, dtype=np.int64),
                                  loops, row(self.ev_x), row(self.ev_y), row(self.sigma), row(self.sigma_hi), self.q_ev_x,
                                  self.q_ev_y, **more)
                 except (TypeError, ValueError):
@@ -586,8 +582,8 @@ class Level:
 
     def core(self, faces, top, roots, call, flat=True):
         """The core's handle on the surface (Faces.core()) if roots ((face, root tau) pairs, some) can go to its call:
-        whole-number roots, a surface and a call it has (flat: one that works the surface's points out); else None"""
-        if not roots or getattr(_native, call, None) is None:
+        whole-number roots and a surface it has (flat: one that works the surface's points out); else None"""
+        if not roots:
             return None
         if not all(type(c) is int for _f, root in roots for c in root):
             return None
@@ -729,15 +725,14 @@ class Level:
         big the level's tiles are in map units, then by their map places too where those are good enough"""
         rule = self.rule
         top = world.topology
-        core, smooth = None, None
-        if getattr(_native, "level_keep_near", None) is not None:
-            core = faces.core(top)
-            if core is None and getattr(_native, "LEVEL_SMOOTH", False) and hasattr(top.chart, "_core_ask"):
-                # A smooth chart's points by its trees in the core, what they lack asked for and given (the smooth
-                # Penrose monkey's builds held Python's lock here and in the steps round it some 9 s of a flight's
-                # dive, on the worker threads, the frames waiting on them)
-                smooth = top.chart.core()
-                core = faces.core(top, flat=False) if smooth is not None else None
+        smooth = None
+        core = faces.core(top)
+        if core is None and hasattr(top.chart, "_core_ask"):
+            # A smooth chart's points by its trees in the core, what they lack asked for and given (the smooth
+            # Penrose monkey's builds held Python's lock here and in the steps round it some 9 s of a flight's dive, on
+            # the worker threads, the frames waiting on them)
+            smooth = top.chart.core()
+            core = faces.core(top, flat=False) if smooth is not None else None
         if (core is not None and self.coef.dtype == np.int64 and (centers is not None or world.n < FLOAT_N)
                 and all(type(c) is int for root in self.roots.values() for c in root[0])):
             # By the core (Rust: the same tiles kept, the same roots placed, without Python's lock, which this
@@ -893,12 +888,11 @@ def level_below(world, parent, center):
     rule = parent.rule
     level = Level(parent.d + 1, world, center, rule)
     level.roots = {f: [RING.mul(rule.lambda_, r[0]), None, 0.0, 0.0] for f, r in parent.roots.items()}
-    children = getattr(_native, "level_children", None)
-    if children is not None and len(parent.face) and parent.coef.dtype == np.int64:
+    if len(parent.face) and parent.coef.dtype == np.int64:
         # By the core (whole numbers: the same arrays, in the same order, and without Python's lock, which this
         # holds on a worker thread)
         row = np.ascontiguousarray
-        face, kind, rot, mirror, coef = children(
+        face, kind, rot, mirror, coef = _native.level_children(
             rule.name, row(parent.face, dtype=np.int64), row(parent.kind, dtype=np.int8), row(parent.rot, dtype=np.int8),
             row(parent.mirror, dtype=bool).view(np.uint8), row(parent.coef))
         level.set_tiles(np.frombuffer(face, dtype=np.int64), np.frombuffer(kind, dtype=np.int8),
@@ -1669,13 +1663,11 @@ def core_bars(world, faces, level, motifs, center, window, box, camera, outline_
     and the rows of the tiles it left for here: none, as it is). Each tile's place and frame times its prototile's
     bars, the bars to cut cut, as there, in Rust and without Python's lock: a plain level is some 15,000 tiles, and
     what numpy made of them between the chart's kernels was a third of a smooth map's floor builds and most of a
-    flat one's. None where the core can't: no core with it, or a chart it hasn't (a flat one's of a map with no
-    rule of its: square cells)."""
-    native = getattr(_native, "level_bars", None)
+    flat one's. None where the core can't: a chart it hasn't (a flat one's of a map with no rule of its: square
+    cells)."""
+    native = _native.level_bars
     top = world.topology
     chart = top.chart
-    if native is None:
-        return None
     if chart.flat_cells:
         handle = faces.core(top) if hasattr(faces, "core") else None
         ask = lambda call: call()
@@ -2489,30 +2481,23 @@ def bar_at(level, rule, motif, f, here, per, clearance):
     finds it (bar_at(), Rust: inside.rs: the tiles round the point, the point's signed distance inside each side of
     their bars): (whether it's an outline strip, or None if it's in none; the clearance, the least of clearance and
     how far the point is from any of their bars' edges, times per: map units a level unit). From the level's tiles
-    kept in the core (level_tiles(): an ask looks only at those round the point), else handed over whole."""
-    tiles = level_tiles(level, rule)
-    if tiles is None:
-        return _native.bar_at(*bar_given(level, rule, motif, f, here, per, clearance))
-    return _native.bar_at_tiles(tiles, int(f), (float(here[0]), float(here[1])), float(per), float(clearance),
+    kept in the core (level_tiles(): an ask looks only at those round the point)."""
+    return _native.bar_at_tiles(level_tiles(level, rule), int(f), (float(here[0]), float(here[1])), float(per), float(clearance),
                                 [int(kind) for kind in rule.kinds], bars_by_kind(motif, rule))
 
 
 def level_tiles(level, rule):
     """A level's tiles kept in the core with their middles in a grid by face (LevelTiles, Rust: inside.rs's Index), made
     once a level and kept on it while its tiles are the same (rebased() shares it; a pickled level leaves it behind,
-    Level.__getstate__()); None without a core that has it. Handed over whole for each ask, a giant level's tens of
-    thousands of tiles were a third of a millisecond an ask, and a walk down the giant levels after a loop asks some
-    twenty (giant_tint())."""
-    make = getattr(_native, "LevelTiles", None)
-    if make is None:
-        return None
+    Level.__getstate__()). Handed over whole for each ask, a giant level's tens of thousands of tiles were a third of a
+    millisecond an ask, and a walk down the giant levels after a loop asks some twenty (giant_tint())."""
     kept = level.__dict__.get("_core_tiles")
     if kept is None or kept[0] is not level.face:
         whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
         floats = lambda a: np.ascontiguousarray(a, dtype=np.float64).ravel()
-        tiles = make(whole(level.face), floats(level.rel), whole(level.rot), whole(level.mirror), whole(level.kind),
-                     floats(rule.orient), floats(rule.middles), floats(rule.radii),
-                     INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS)
+        tiles = _native.LevelTiles(whole(level.face), floats(level.rel), whole(level.rot), whole(level.mirror),
+                                   whole(level.kind), floats(rule.orient), floats(rule.middles), floats(rule.radii),
+                                   INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS)
         kept = level._core_tiles = (level.face, tiles)
     return kept[1]
 
@@ -2530,19 +2515,6 @@ def bars_by_kind(motif, rule):
                          whole(counts), whole(motif.edges[kind])))
         kept = motif._core_bars = (list(rule.kinds), bars)
     return kept[1]
-
-
-def bar_given(level, rule, motif, f, here, per, clearance):
-    """bar_at()'s question as the core's bar_at() takes it (Rust: inside.rs), plain data: the level's tiles as arrays,
-    face f and the point on it, per and clearance, the rule's turns, prototile middles and reaches and kinds, how far
-    round the point tiles are looked at, and the motif's bars per kind"""
-    whole = lambda a: np.ascontiguousarray(a, dtype=np.int64)
-    floats = lambda a: np.ascontiguousarray(a, dtype=np.float64).ravel()
-    bars = bars_by_kind(motif, rule)
-    reach = INSIDE_REACH * float(rule.radii.max()) / PENROSE_RADIUS
-    return (whole(level.face), floats(level.rel), whole(level.rot), whole(level.mirror), whole(level.kind), int(f),
-            (float(here[0]), float(here[1])), float(per), float(clearance), floats(rule.orient), floats(rule.middles),
-            floats(rule.radii), [int(kind) for kind in rule.kinds], reach, bars)
 
 
 def inside_cell(obj, world, faces, below, d):
@@ -3057,15 +3029,15 @@ def core_cells_floor(world, faces, d, motifs, coarse, foot, center, reach, camer
     """built_from_cells() as one call to the core (Rust: cells.rs floor(): the walk of surface_cells.tiles(), a coarse
     level's faces re-rooted as built_level() re-roots them, its bars as level_bars() builds them and their cut near the
     camera, without Python's lock), as built_level() answers: (corners from center, float32; the record; no level,
-    which nothing keeps for cells). None where it can't: no core with it, a flat chart (whose bars are numpy's here),
-    or cells it left."""
-    native = getattr(_native, "cells_floor", None)
+    which nothing keeps for cells). None where it can't: a flat chart (whose bars are numpy's here), a chart with no
+    core, or cells it left."""
+    native = _native.cells_floor
     top = world.topology
     chart = top.chart
-    if native is None or chart.flat_cells:
+    if chart.flat_cells:
         return None
     core, mesh, handle = chart.core(), top.core_mesh(), world.core()
-    if core is None or mesh is None or handle is None:
+    if core is None:
         return None
     from . import surface_cells
     rule = faces.rule

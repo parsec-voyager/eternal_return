@@ -175,12 +175,12 @@ class Near:
 def core_lattice(top, faces):
     """The core's handle on the map's mesh as a level's corners and edges need it (Rust: a rhomb mesh's sides and its
     halves' corners, or a girih mesh's groups, gluings and tiles), made once and kept on faces; None where the core
-    can't take it (no core with it, a smooth chart)"""
+    can't take it (a surface it has no handle on)"""
     found = faces.__dict__.get("_core_lattice", False)
     if found is False:
         found = None
-        make = getattr(SS._native, "Lattice", None)
-        if make is not None and faces.core(top, flat=False) is not None:
+        make = SS._native.Lattice
+        if faces.core(top, flat=False) is not None:
             row = lambda a: np.ascontiguousarray(a, dtype=np.int64)
             try:
                 if faces.clip:
@@ -205,14 +205,14 @@ def core_lattice(top, faces):
 def core_near(world, faces, level, center, reach):
     """lattice_near() by the core (Rust: the same corners, edges and neighbors, without Python's lock, which a level's
     build held for some 25 ms on its worker thread), or None where it can't (core_lattice(), roots that aren't whole
-    numbers). On a smooth chart too, with a core that has LEVEL_SMOOTH: its points and normals by its trees there,
-    what they lack asked for and given (core_given()'s places and normals worked out here were a third of the smooth
-    Penrose monkey's frames' builds, holding Python's lock)."""
-    if getattr(SS._native, "level_lattice_near", None) is None or level.coef.dtype != np.int64:
+    numbers past int64). On a smooth chart too: its points and normals by its trees there, what they lack asked for
+    and given (core_given()'s places and normals worked out here were a third of the smooth Penrose monkey's frames'
+    builds, holding Python's lock)."""
+    if level.coef.dtype != np.int64:
         return None
     top = world.topology
     handle, smooth = faces.core(top), None
-    if handle is None and getattr(SS._native, "LEVEL_SMOOTH", False) and hasattr(top.chart, "_core_ask"):
+    if handle is None and hasattr(top.chart, "_core_ask"):
         smooth = top.chart.core()
         handle = faces.core(top, flat=False) if smooth is not None else None
     lattice = core_lattice(top, faces) if handle is not None else None
@@ -240,9 +240,9 @@ def core_given(world, faces, level, rows):
     """lattice_near()'s corners and edges of tiles rows by the core, from their corners' places and normals worked out
     here: on a map whose chart isn't flat, the chart's points are this side's (subdivision.py) and what's whole
     numbers, which corners are one and which edges they share, is the core's all the same (Rust, without Python's lock:
-    half of what a smooth Penrose map's worker threads did). None where the core can't (no core with it, roots that
-    aren't whole numbers, no tiles)."""
-    if getattr(SS._native, "level_lattice_given", None) is None or level.coef.dtype != np.int64 or not len(rows):
+    half of what a smooth Penrose map's worker threads did). None where the core can't (roots that aren't whole
+    numbers, numbers past int64, no tiles)."""
+    if level.coef.dtype != np.int64 or not len(rows):
         return None
     lattice = core_lattice(world.topology, faces)
     if lattice is None or not all(type(c) is int for root in level.roots.values() for c in root[0]):
@@ -796,7 +796,7 @@ class SubstitutionPieces(parts.LaidOut):
         """A camera (map units, float64) in the pieces' units from the middle corner, from both exact points: (that,
         0.0)"""
         cam = camera_exact(self.world, camera)
-        core = self.faces.core(self.world.topology) if getattr(SS._native, "level_from_point", None) is not None else None
+        core = self.faces.core(self.world.topology)
         f = int(self.near.copy_face[self.middle_row])
         root = self.level.roots[f][0]
         if core is not None and all(type(c) is int for c in root):
@@ -864,13 +864,12 @@ def giant_faces(world, pieces, rows, floats, local, camera_point, window, shape,
 def core_ring_faces(world, pieces, given, on, stretch, scales, camera_point, bits, window, shape, settings, phase):
     """giant_faces()' exact way by the core (Rust: giant.rs's ring_level, each corner's exact point and the camera's
     exact offset from each piece's first, then the pieces, without Python's lock: Fractions a corner at a time in
-    Python), as giant_faces() gives them; None without a core that has it, or roots that aren't whole numbers"""
-    native = getattr(SS._native, "ring_giant_level", None)
+    Python), as giant_faces() gives them; None where the core can't (no handle on the surface, roots that aren't whole
+    numbers)"""
+    native = SS._native.ring_giant_level
     level, top = pieces.level, world.topology
-    if native is None or shape.native() is None:
-        return None
     handle, smooth = pieces.faces.core(top), None
-    if handle is None and getattr(SS._native, "LEVEL_SMOOTH", False) and hasattr(top.chart, "_core_ask"):
+    if handle is None and hasattr(top.chart, "_core_ask"):
         smooth = top.chart.core()
         handle = pieces.faces.core(top, flat=False) if smooth is not None else None
     if handle is None or not all(type(c) is int for root in level.roots.values() for c in root[0]):
