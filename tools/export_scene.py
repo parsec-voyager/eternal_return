@@ -4,7 +4,8 @@ them), and beside it one JSON file: each object's place (world units, f64: the h
 camera, so a tiny one stays steady beside one 10^15 times its size) and size, the colors (each object takes the
 palette's color for its size's power of two, cycling as the drone flies through the scales: the strapwork maps'
 paints), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
-triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them).
+triangle in world units (f64: the nearest geometry, auto scale's and gravity's, is found among them), each object's in turn
+(order, and each object's count of them).
     Blender -b <scene.blend> --python tools/export_scene.py -- <folder> [<name>]
 Writes <name>.scene.json, <name>.glb and <name>.triangles in the folder (the name: the file's, by default). The drone's
 rig (its Drone and camera and what hangs on them) and hidden objects are left out.
@@ -56,12 +57,13 @@ def main():
         world = evaluated.matrix_world
         corners = [world @ v.co for v in mesh.vertices]
         mesh.calc_loop_triangles()
+        before = len(triangles)
         for t in mesh.loop_triangles:
             triangles.append([tuple(corners[i]) for i in t.vertices])
         size = max(evaluated.dimensions)
         level = round(math.log2(size)) if size > 0.0 else 0
         entries[o.name] = {"location": list(world.translation), "size": size, "level": level,
-                           "color": PALETTE[level % len(PALETTE)]}
+                           "color": PALETTE[level % len(PALETTE)], "triangles": len(triangles) - before}
         evaluated.to_mesh_clear()
     # The meshes as glTF, each object a node by its name
     bpy.ops.object.select_all(action="DESELECT")
@@ -82,6 +84,8 @@ def main():
         "glb": name + ".glb",
         "triangles": name + ".triangles",
         "objects": entries,
+        # The objects in the order their triangles are in the triangles' file
+        "order": list(entries),
         "colors": {"outline": OUTLINE, "background": BACKGROUND},
         "camera": None if camera is None else list(camera.matrix_world.translation),
         "flight": export_common.flight(mathutils.Matrix.Identity(4)),
