@@ -295,6 +295,14 @@ class ScalingSettings:
         default=False
     )
 
+    select_nearest: bpy.props.BoolProperty(
+        name="Select Nearest",
+        description="Select whichever object is nearest the drone (its surface), as a click on it would: its scaling "
+                    "target in its place and its scaling config applied. Another object takes over once it's a tenth "
+                    "nearer than the selected one, a clicked one too. Click Override's object stays",
+        default=False
+    )
+
     scale_lens_clip_with_camera: bpy.props.BoolProperty(
         name="Scale Lens Clip with Camera",
         description="Scale the lens clip lengths proportionally with the Drone_Camera.",

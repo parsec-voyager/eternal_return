@@ -95,6 +95,7 @@ def draw_click(box, scene):
     row = box.row()
     row.prop(parameters, "click_centered", text="Centered")
     row.prop(parameters, "auto_deselect", text="Auto Deselect")
+    box.prop(parameters, "select_nearest", text="Select Nearest")
     box.prop(parameters, "selected_obj", text="Click Override")
 
 

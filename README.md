@@ -44,6 +44,10 @@ This feature also changes the scale of the drone, but it does so relative to the
 
 On a sphere or surface map, like the Earth or the torus, the object's origin is only the map's anchor, which follows the drone, so Zoom and Orbit use the map's true center instead: the planet's core, or the mesh's origin. That's the same as a planet mesh's origin, so zooming in near the ground about the Earth's center takes you toward the core, under the surface.
 
+### Auto Scale
+
+Auto Scale is Zoom done by flying: the drone's scale keeps in step with its distance from the selected object (its origin, or with Mesh on, the closest point on its surface), so halfway to the object you're half the size and fly half as fast. It starts over from wherever you are each time you select something. Max Distance caps it: past that distance from the object, the drone stops growing and holds its size and speed, and back within it, Auto Scale goes on from there. Flying out of an object, a drone that keeps growing goes ever faster. With the cap, it stays the size it was at Max Distance. The distance is measured where you selected the object, so it moves with loops and the scale limits as the world does. 0 turns it off. Scaling configs set it with "auto_scale_max_distance" under "auto_scale_config".
+
 ### Orbit
 
 Orbit is a feature that can be toggled on and off from the controller. When it is active, the yaw, pitch and roll inputs from the controller are used to rotate the drone around the selected object. This makes it appear as though the selected object is rotating in place in front of the drone, when in reality the object is stationary and the drone is revolving around it.
@@ -98,6 +102,8 @@ The Drone's Gravity (in the Drone panel, also shown in Scaling Tools) pulls the 
 This feature allows the user to do a mouse click in the center of the viewport with the controller, which allows you to select different objects as you fly around. This allows the zoom and orbit features to be performed on multiple objects in a single flight. There is also an input box, "Click Override", where you can input an object name, and the drone will zoom and orbit around the inputted object rather than the selected object.
 
 The click never selects the drone itself. The Drone and its camera are skipped, and the HUD is drawn, not an object, so it picks whatever is behind them. Clicking empty sky leaves nothing selected. With Auto Deselect on, letting go of the click does the same, so nothing is selected between clicks.
+
+With Select Nearest on, the selection follows whichever object is nearest the drone (its surface), as if you'd clicked it: its scaling target in its place, and its scaling config applied. Another object takes over once it's a tenth nearer than the selected one, so two objects about as near don't trade it back and forth. A clicked object gives way to a nearer one the same way. Click Override's object stays selected. On a map of many objects it costs a few milliseconds ten times a second (5 ms on 600 objects).
 
 ### Lens Clip
 

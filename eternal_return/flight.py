@@ -344,6 +344,7 @@ class FlightFeatures:
             self.fit_scale_range()
 
             self.click(context)
+            self.select_nearest()
 
             new_selected_obj = self.get_selected_object()
             selection_changed = new_selected_obj != selected_obj
@@ -555,6 +556,78 @@ class FlightFeatures:
                 default_config = bpy.data.texts.get("default_config")
                 if default_config:
                     self.set_scaling_config(default_config, default_config.name)
+
+    # Select Nearest: how often the nearest object is looked for (s), and how much nearer than the selected one another
+    # has to be to take over (a share of the selected one's distance: two objects about as near don't trade it back and
+    # forth)
+    NEAREST_EVERY = 0.1
+    NEAREST_MARGIN = 0.1
+    _nearest_at = None
+
+    def select_nearest(self):
+        """Select Nearest (control_settings.select_nearest): every NEAREST_EVERY s, the object nearest the drone camera
+        (its surface: get_selected_object_diff_vector() with mesh, as auto scale's To Mesh measures) selected as a click
+        on it selects it, its scaling target in its place and its scaling config applied, once it's NEAREST_MARGIN
+        nearer than the selected object. The candidates are what a click could select (visible, selectable, not the
+        drone's); each is measured only while its bounding sphere is nearer than the nearest surface found yet (on 700
+        objects, 2 ms each look). A clicked object gives way to a nearer one likewise; Click Override's object stays
+        selected."""
+        settings = bpy.context.scene.control_settings
+        if not settings.select_nearest or settings.selected_obj:
+            self._nearest_at = None
+            return
+        now = time.perf_counter()
+        if self._nearest_at is not None and now - self._nearest_at < self.NEAREST_EVERY:
+            return
+        self._nearest_at = now
+        camera = get_camera_matrix().translation
+        # The sphere and surface maps are measured to their surface in any case (their meshes aren't it); the drone's
+        # parts never
+        scene = bpy.context.scene
+        anchored = set(sphere.sphere_objects(scene) + surface.surface_objects(scene))
+        skipped = anchored | {drone_obj, drone_camera, clip_end_obj}
+        candidates = [(0.0, obj) for obj in anchored if not obj.hide_select and obj.visible_get()]
+        for obj in bpy.context.view_layer.objects:
+            if obj in skipped or obj.hide_select or not obj.visible_get():
+                continue
+            if fractal.is_fractal(obj):
+                # An endless fractal's shapes are drawn around the drone, whatever its own mesh
+                candidates.append((0.0, obj))
+            elif obj.type == 'MESH':
+                # Its bounding box's sphere: a quarter the time of the box's own corners (2 ms for 700 objects)
+                box, matrix = obj.bound_box, obj.matrix_world
+                low, high = mathutils.Vector(box[0]), mathutils.Vector(box[6])
+                center = matrix @ ((low + high) * 0.5)
+                radius = (high - low).length * 0.5 * max(column.length for column in matrix.to_3x3().col)
+                candidates.append((max((center - camera).length - radius, 0.0), obj))
+        candidates.sort(key=lambda c: c[0])
+        best, best_distance = None, math.inf
+        for box, obj in candidates:
+            if box > best_distance:
+                break
+            distance = self.get_selected_object_diff_vector(obj, mesh=True).length
+            if distance < best_distance:
+                best, best_distance = obj, distance
+        if best is None:
+            return
+        # The object a click on it would select (its scaling target)
+        target = best.get("scaling_target")
+        if isinstance(target, bpy.types.Object) and target.name in bpy.context.view_layer.objects:
+            best = target
+        current = self.get_selected_object()
+        if best == current:
+            return
+        if current is not None and not self.is_drone_part(current):
+            held = self.get_selected_object_diff_vector(current, mesh=True).length
+            if not best_distance < (1.0 - self.NEAREST_MARGIN) * held:
+                return
+        for obj in bpy.context.selected_objects:
+            obj.select_set(False)
+        best.select_set(True)
+        bpy.context.view_layer.objects.active = best
+        scaling_config = best.get("scaling_config")
+        if scaling_config:
+            self.set_scaling_config(scaling_config, best.name)
 
     def select_nothing(self):
         """Deselect everything, the active object too. get_selected_object() then falls back to the drone camera, a
