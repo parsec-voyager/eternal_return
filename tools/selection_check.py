@@ -14,6 +14,8 @@ the Mac's. Each flight must show:
     scale from then on
   - Max Distance 5 (nearest off): flying away from Upper, the drone grows only until Upper is 5 m away measured where
     it was clicked (from 2 m: 2.5x), and holds there
+  - Max Distance From the Start (the default): flying away from Upper, selected from the start, the drone stays at its
+    starting size (1x)
 Prints each flight's selections and scales, then CHECK passed or CHECK FAILED with why; exits 1 on a failure.
 """
 import csv
@@ -39,6 +41,11 @@ for name, z in (("Upper", 0.0), ("Lower", -20.0)):
 text = bpy.data.texts.new("lower_config")
 text.write('{"auto_scale": false}')
 bpy.data.objects["Lower"]["scaling_config"] = text
+# Upper selected from the start (the flight's first measured distance is Max Distance From the Start's)
+for obj in bpy.context.selected_objects:
+    obj.select_set(False)
+bpy.data.objects["Upper"].select_set(True)
+bpy.context.view_layer.objects.active = bpy.data.objects["Upper"]
 scene = bpy.context.scene
 scene.control_settings.keep_drone_at_origin = False
 scene.drone_physics.gravity = 0.0
@@ -46,9 +53,10 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index("--") + 1])
 """
 # Each flight: its settings over the scene's (control_settings)
 FLIGHTS = {
-    "nearest_off": {"select_nearest": False},
-    "nearest_on": {"select_nearest": True},
-    "max_distance": {"select_nearest": False, "auto_scale_max_distance": 5.0},
+    "nearest_off": {"select_nearest": False, "auto_scale_max_at_start": False},
+    "nearest_on": {"select_nearest": True, "auto_scale_max_at_start": False},
+    "max_distance": {"select_nearest": False, "auto_scale_max_distance": 5.0, "auto_scale_max_at_start": False},
+    "from_start": {"select_nearest": False, "auto_scale_max_at_start": True},
 }
 
 
@@ -107,6 +115,9 @@ def main():
     held = max(s for _, s, _ in rows["max_distance"])
     if abs(held - 2.5) > 0.01 * 2.5:
         failures.append(f"Max Distance: the drone grew to {held:.4g}x, not 2.5x (5 m of 2)")
+    biggest = max(s for _, s, _ in rows["from_start"])
+    if abs(biggest - 1.0) > 0.01:
+        failures.append(f"From the Start: the drone grew to {biggest:.4g}x flying away, not its starting 1x")
     print("\n".join(f"CHECK FAILED: {f}" for f in failures) or f"CHECK passed (flights in {out})")
     sys.exit(1 if failures else 0)
 

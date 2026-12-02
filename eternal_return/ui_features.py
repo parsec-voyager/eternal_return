@@ -138,7 +138,10 @@ def draw_scaling_tools(body, context):
     body.prop(control_settings, "auto_scale", text="Auto Scale")
     options = feature_options(body, True)
     options.prop(control_settings, "auto_scale_mesh", text="To Mesh")
-    options.prop(control_settings, "auto_scale_max_distance", text="Max Distance")
+    options.prop(control_settings, "auto_scale_max_at_start", text="Max Distance From the Start")
+    row = options.row()
+    row.active = not control_settings.auto_scale_max_at_start
+    row.prop(control_settings, "auto_scale_max_distance", text="Max Distance")
     options.prop(control_settings, "auto_scale_split_axes", text="Split Axes")
     if control_settings.auto_scale_split_axes:
         axes = feature_options(options, True)

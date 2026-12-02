@@ -176,6 +176,14 @@ class ScalingSettings:
         default=0.0, min=0.0, soft_max=1000.0, subtype='DISTANCE'
     )
 
+    auto_scale_max_at_start: bpy.props.BoolProperty(
+        name="From the Start",
+        description="Max Distance is the distance auto scale first measures in the flight (where the drone starts), "
+                    "not the number: flying away, the drone grows no bigger than it started (its scale control still "
+                    "can). It moves with loops as the world does, and stays when another object is selected",
+        default=True
+    )
+
     auto_scale_split_axes: bpy.props.BoolProperty(
         name="Auto Scale Split Axes",
         description="Split the auto scale distance into separate distances for each axis.",

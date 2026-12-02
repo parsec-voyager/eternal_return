@@ -67,6 +67,7 @@ SCALING_CONFIG_PATHS = {
     "auto_scale": ("auto_scale",),
     "auto_scale_mesh": ("auto_scale_config", "auto_scale_mesh"),
     "auto_scale_max_distance": ("auto_scale_config", "auto_scale_max_distance"),
+    "auto_scale_max_at_start": ("auto_scale_config", "auto_scale_max_at_start"),
     "auto_scale_split_axes": ("auto_scale_config", "auto_scale_split_axes"),
     "auto_scale_x": ("auto_scale_config", "auto_scale_x"),
     "auto_scale_y": ("auto_scale_config", "auto_scale_y"),
@@ -273,6 +274,9 @@ class FlightFeatures:
     # Max Distance's carry: how much loops have relabeled the world since the selection (the limit is measured where
     # the object was selected, and a loop scales the drone's distance about the point it measures to by its factor)
     _auto_scale_carry = 1.0
+    # Max Distance From the Start: the distance auto scale first measured this flight, carried as loops relabel the
+    # world (as the carry is), and kept when another object is selected
+    _auto_scale_start = None
     # Scaling auto scale still owes the drone, because min_scale or max_scale held it back. Applied with the next auto
     # scale or scaling by hand, so the drone's scale stays proportional to its distance.
     _auto_scale_remainder = 1.0
@@ -843,7 +847,12 @@ class FlightFeatures:
         self._auto_scale_mesh = auto_scale_mesh
 
         if mesh_mode_changed or selection_changed or not selected_obj_bool or self._auto_scale_reference is None:
-            # A new distance for the drone's scale to stay proportional to
+            # A new distance for the drone's scale to stay proportional to; the flight's first, Max Distance From the
+            # Start's
+            if self._auto_scale_start is None and selected_obj_bool:
+                start = self.get_auto_scale_distance(selected_obj_diff_vector)
+                if start > 0.0:
+                    self._auto_scale_start = start
             self._auto_scale_reference = selected_obj_diff_vector
             self._auto_scale_remainder = 1.0
             self._auto_scale_carry = 1.0
@@ -878,7 +887,11 @@ class FlightFeatures:
         # Max Distance: past it, the distance auto scale keeps the drone in step with is held at it, so the drone's scale
         # holds out there and goes on from it once back within (flown out of an object, its scale and speed grew without
         # end)
-        most = bpy.context.scene.control_settings.auto_scale_max_distance * self._auto_scale_carry
+        settings = bpy.context.scene.control_settings
+        if settings.auto_scale_max_at_start:
+            most = self._auto_scale_start or 0.0
+        else:
+            most = settings.auto_scale_max_distance * self._auto_scale_carry
         if most > 0.0:
             old_distance, new_distance = min(old_distance, most), min(new_distance, most)
             if old_distance == new_distance:
@@ -1366,6 +1379,8 @@ class FlightFeatures:
     def _loop_scale(self, loop_factor):
         self._camera_moved = True
         self._auto_scale_carry *= loop_factor
+        if self._auto_scale_start is not None:
+            self._auto_scale_start *= loop_factor
 
         # A sphere map loops about its object's origin, the anchor's point, by a power of 2 (sphere.loop_factor()): N
         # and the anchor scale with the drone, exactly. A climb first moves the anchor to the coarser lattice under the
