@@ -4,7 +4,7 @@ stretch, bend, each face's ball for the point below's search), the world (its te
 the rule's cell kinds, the motif's bars as the floor's builds take them and its pieces as the giant levels' tint does,
 the colors, the floor's settings, the add-on's constants the builds and the tick use, and where the drone's camera
 starts (map units). A flat-faced map, or a smooth one (of quads, of triangles or of both), whose chart the host makes
-from the mesh itself (its floor only: no frames yet).
+from the mesh itself.
     Blender -b <map.blend> --python tools/export_map.py -- <out.json> [<object name>]
 Without a name, the first cells surface map object in the file.
 """
@@ -125,8 +125,7 @@ def main():
                  "radii": floats(rule.radii)},
         "bars": {"outlined": bars(outlined), "cores": None if cores is outlined else bars(cores)},
         "pieces": pieces,
-        # (a smooth map's frames aren't flown by the host yet: its floor alone)
-        "frames": frames_of(obj, parts, surface, schedule) if chart.flat_cells else None,
+        "frames": frames_of(obj, parts, surface, schedule),
         "sky": export_common.sky(obj.matrix_world),
         # Scaling configs in flight: the map's own (applied again when a click selects it) and the scene's default
         "config": export_common.config_json(obj.get("scaling_config")),
