@@ -1,7 +1,8 @@
 """A Blender scene of objects (not a surface map) exported for a host without Python (the Rust engine's Godot host):
 its meshes as glTF (modifiers applied, geometry nodes included: their geometry, frozen; no materials: the host colors
 them), and beside it one JSON file: each object's place (world units, f64: the host draws every object about the
-camera, so a tiny one stays steady beside one 10^15 times its size) and size, the colors (each object's own Object
+camera, so a tiny one stays steady beside one 10^15 times its size) and size, whether it's flat-shaded (every face; the
+host then shades its faces flat itself, so the coarser levels of detail it makes keep the facets), the colors (each object's own Object
 color, which the scene keeps; one without, Blender's default white, takes the palette's color for its size's power of
 two, cycling as the drone flies through the scales: the strapwork maps' paints), each object's scaling config and
 scaling target (a click applies the one and selects the other, as the add-on does), the background, where the camera starts and the scene's flight (tools/export_common.py), and a file of every
@@ -92,6 +93,7 @@ def main():
         entries[o.name] = {"location": list(world.translation), "rotation": list(world.to_quaternion()), "size": size,
                            "level": level, "color": object_color(o, level),
                            "triangles": len(triangles) - before,
+                           "flat": bool(mesh.polygons) and not any(p.use_smooth for p in mesh.polygons),
                            "config": export_common.config_json(o.get("scaling_config")),
                            "target": target.name if isinstance(target, bpy.types.Object) else None}
         evaluated.to_mesh_clear()
