@@ -39,10 +39,6 @@ MAX_MODAL_INTERVAL = 0.1
 # up to 0.8 px off on a 1920 px wide frame, and it shook. At 5,000 times clip_start it's at most 0.1 px.
 ORIGIN_DISTANCE = 5000.0
 
-# Auto scale keeps the selected object (or its surface) at least a default clip start away, shrinking the drone if need
-# be, and with Bounded, the scale control grows it no further: this much more than that (see growth_room())
-GROWTH_BUFFER = 0.01
-
 # Tidal lock skips a tick that would turn the drone further than this, in radians. Flight bends the direction to the
 # selected object (or the point on it auto scale measures to) only a little each tick, but passing through it, or across
 # the plane Split Axes measures to on one axis, flips it, and turning the drone around for that would be a jump, not an
@@ -366,12 +362,11 @@ class FlightFeatures:
                 if sphere.is_sphere(obj):
                     sphere.follow_base(obj, get_camera_matrix().translation)
 
-            lower_bound = self.get_lower_bound()
             selected_obj_diff_vector = self.get_selected_object_diff_vector(selected_obj)
 
             auto_scale = bpy.context.scene.control_settings.auto_scale
             if auto_scale:
-                self.auto_scale(selected_obj_diff_vector, lower_bound, selection_changed)
+                self.auto_scale(selected_obj_diff_vector, selection_changed)
             else:
                 # Turned back on, auto scale starts over from the drone's distance then. A kept reference went stale
                 # while it was off (loops still rescaled it, flight didn't move it), and the first tick back scaled the
@@ -388,8 +383,6 @@ class FlightFeatures:
                 scale_camera = bpy.context.scene.control_settings.scale_camera
                 scale_lens_clip = bpy.context.scene.control_settings.scale_lens_clip
                 bounded_bool = bounded and selected_obj_bool and (auto_scale or dict_controls["zoom"] != 1.0)
-                if bounded_bool and auto_scale and drone_log_scale > 1.0:
-                    drone_log_scale = min(drone_log_scale, self.growth_room())
 
                 # With auto scale, scaling by hand changes the drone's scale for its distance by drone_log_scale, so
                 # it applies to what auto scale still owes, too. Starting over from the drone's scale instead, held at
@@ -839,7 +832,7 @@ class FlightFeatures:
 
         return coords.reshape(-1, 3) @ np.array(linear).T
 
-    def auto_scale(self, selected_obj_diff_vector, lower_bound, selection_changed):
+    def auto_scale(self, selected_obj_diff_vector, selection_changed):
         # Toggling mesh mode switches between origin and surface distances, so skip that tick instead of zooming by
         # their ratio
         auto_scale_mesh = bpy.context.scene.control_settings.auto_scale_mesh
@@ -858,26 +851,13 @@ class FlightFeatures:
             self._auto_scale_carry = 1.0
             return
 
-        # Within lower_bound of the object (or its surface, in mesh mode), the drone is shrunk until it's that far, and
-        # scales from there. It used to hold still there instead, the reference where it was, and with the drone grown
-        # big for its distance by the scale control, flying at a surface stopped it dead: stop_at_surface() held it
-        # back, nothing scaled it down, and it stayed stuck until turned away.
-        within_lower_bound = selected_obj_diff_vector.length < lower_bound
+        # Within lower_bound of the object (or its surface, in mesh mode) it goes on in step too: the user grows the drone
+        # past there by hand, the object inside the clip start (the user's, 2026-12-02). It used to be shrunk back to
+        # lower_bound there, and the scale control held at it; before that it held still, which stopped the drone dead
+        # flying at a surface (stop_at_surface() held it, nothing scaled it down): in step, the distance shrinking
+        # scales it down.
         unmoved = self._auto_scale_reference == selected_obj_diff_vector
         if dict_controls["zoom"] != 1.0:
-            return
-        if within_lower_bound:
-            if selected_obj_diff_vector.length > 0.0:
-                factor = (1.0 - GROWTH_BUFFER) * selected_obj_diff_vector.length / lower_bound
-                # Or by as much as its distance shrank since, if that's more: what keeping up would have done. A
-                # sphere's 3D tiles' ground can come in meters higher under the drone (a finer tile), which lifts it
-                # out to its clip_start over it; shrunk only to its bound there, it flew on 30 times too big for its
-                # distance.
-                old_distance = self.get_auto_scale_distance(self._auto_scale_reference)
-                if old_distance > 0.0:
-                    factor = min(factor, self.get_auto_scale_distance(selected_obj_diff_vector) / old_distance)
-                self.scale(factor, drone_camera, scale_camera=True, scale_lens_clip=True, bounded=False)
-                self._auto_scale_reference = selected_obj_diff_vector
             return
         if unmoved:
             return
@@ -1656,14 +1636,6 @@ class FlightFeatures:
 
             drone_camera.data.clip_start *= lens_log_scale
             self.scale_lens_clip_objects()
-
-    def growth_room(self):
-        """How much the scale control may grow the drone, with Bounded and auto scale: until the selected object (its
-        surface, in mesh mode) is a default clip start away (see get_lower_bound()), and never less than 1. Grown
-        further, everything near would be inside the clip start, out of sight, and auto scale would only shrink the
-        drone back (see auto_scale())."""
-        distance = self._selected_obj_diff_vector.length if self._selected_obj_diff_vector is not None else 0.0
-        return max(1.0, (1.0 - GROWTH_BUFFER) * distance / self.get_lower_bound())
 
     def surface_out_of_sight(self):
         """Whether the selected object (its surface, as auto scale measures it) is farther than the camera's clip end
