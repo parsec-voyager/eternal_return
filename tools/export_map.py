@@ -3,8 +3,8 @@ file with what the engine's floor needs and never changes while flying. The mesh
 stretch, bend, each face's ball for the point below's search), the world (its text, rho, k), each vertex's tile edge,
 the rule's cell kinds, the motif's bars as the floor's builds take them and its pieces as the giant levels' tint does,
 the colors, the floor's settings, the add-on's constants the builds and the tick use, and where the drone's camera
-starts (map units). A flat-faced map only for now: a smooth one's chart needs the add-on's subdivision code as it
-flies (R2b).
+starts (map units). A flat-faced map, or a smooth one of quads alone or of triangles alone, whose chart the host makes
+from the mesh itself (its floor only: no frames yet).
     Blender -b <map.blend> --python tools/export_map.py -- <out.json> [<object name>]
 Without a name, the first cells surface map object in the file.
 """
@@ -82,8 +82,10 @@ def main():
     world = surface.world_of(obj)
     top = world.topology
     chart = top.chart
-    if not chart.flat_cells:
-        raise SystemExit(f"{name}: a smooth chart (R2b first): flat-faced maps only for now")
+    # A smooth chart of quads alone or of triangles alone: the host makes it from the mesh itself (the core's
+    # supply.rs). Quads and triangles together (Stam and Loop's) aren't there yet.
+    if not chart.flat_cells and chart.name not in ("catmull_clark", "loop"):
+        raise SystemExit(f"{name}: a {chart.name} chart: flat-faced maps and smooth ones of quads or of triangles only")
     faces = ss.faces_of(obj, top)
     rule = faces.rule
     outlined, cores = ss.motifs_of(obj)
@@ -110,17 +112,22 @@ def main():
     data = {
         "format": 1,
         "name": name,
-        "mesh": {"corners": [ints(c) for c in top.corners], "positions": floats(top.positions),
+        "mesh": {"chart": "bilinear" if chart.flat_cells else chart.name,
+                 "corners": [ints(c) for c in top.corners], "positions": floats(top.positions),
                  "sigma_lo": floats(top.sigma_lo), "sigma_hi": floats(top.sigma_hi), "bend": floats(chart.bend_norms()),
                  "middle": floats(top.middle), "radius": floats(top.radius)},
         "world": {"text": world.text(), "rho": float(world.rho), "k": int(world.k)},
+        # A smooth chart's polynomials for the search for the face below a far point (a regular face's own, an
+        # irregular one's fitted to its points), order x order x 3 a face
+        "search": None if chart.flat_cells else {"order": int(chart.order), "patches": floats(chart._search_patches())},
         "corner_edges": floats(ss.corner_edges(top)),
         "faces": {"sigma": floats(faces.sigma), "sigma_hi": floats(faces.sigma_hi)},
         "rule": {"kinds": ints(rule.kinds), "orient": floats(rule.orient), "middles": floats(rule.middles),
                  "radii": floats(rule.radii)},
         "bars": {"outlined": bars(outlined), "cores": None if cores is outlined else bars(cores)},
         "pieces": pieces,
-        "frames": frames_of(obj, parts, surface, schedule),
+        # (a smooth map's frames aren't flown by the host yet: its floor alone)
+        "frames": frames_of(obj, parts, surface, schedule) if chart.flat_cells else None,
         "sky": export_common.sky(obj.matrix_world),
         # Scaling configs in flight: the map's own (applied again when a click selects it) and the scene's default
         "config": export_common.config_json(obj.get("scaling_config")),
