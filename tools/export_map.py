@@ -3,7 +3,7 @@ file with what the engine's floor needs and never changes while flying. The mesh
 stretch, bend, each face's ball for the point below's search), the world (its text, rho, k), each vertex's tile edge,
 the rule's cell kinds, the motif's bars as the floor's builds take them and its pieces as the giant levels' tint does,
 the colors, the floor's settings, the add-on's constants the builds and the tick use, and where the drone's camera
-starts (map units). A flat-faced map, or a smooth one of quads alone or of triangles alone, whose chart the host makes
+starts (map units). A flat-faced map, or a smooth one (of quads, of triangles or of both), whose chart the host makes
 from the mesh itself (its floor only: no frames yet).
     Blender -b <map.blend> --python tools/export_map.py -- <out.json> [<object name>]
 Without a name, the first cells surface map object in the file.
@@ -82,10 +82,9 @@ def main():
     world = surface.world_of(obj)
     top = world.topology
     chart = top.chart
-    # A smooth chart of quads alone or of triangles alone: the host makes it from the mesh itself (the core's
-    # supply.rs). Quads and triangles together (Stam and Loop's) aren't there yet.
-    if not chart.flat_cells and chart.name not in ("catmull_clark", "loop"):
-        raise SystemExit(f"{name}: a {chart.name} chart: flat-faced maps and smooth ones of quads or of triangles only")
+    # A smooth chart (of quads, of triangles or of both): the host makes it from the mesh itself (the core's supply.rs)
+    if not chart.flat_cells and chart.name not in ("catmull_clark", "loop", "stam_loop"):
+        raise SystemExit(f"{name}: a {chart.name} chart isn't one the host makes")
     faces = ss.faces_of(obj, top)
     rule = faces.rule
     outlined, cores = ss.motifs_of(obj)
