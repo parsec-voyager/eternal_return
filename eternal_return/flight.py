@@ -100,6 +100,9 @@ clip_end_ratio = None
 
 selected_obj = None
 selected_obj_bool = False
+# From the drone to what auto scale measured to at the last tick, along its Split Axes (world units); None with auto
+# scale off or nothing selected. fly_frame() holds a step's move short of it.
+approach_way = None
 
 # world = bpy.context.scene.world
 
@@ -227,11 +230,12 @@ def move_world_origin(scene, location):
 @background.foreground
 def fly_frame(scene):
     """Fly the drone into the new frame, before it's evaluated: one step of the core's physics (physics.py), recorded
-    with Record on. Orbit turns the drone itself, so its sticks don't turn it as well."""
+    with Record on. Orbit turns the drone itself, so its sticks don't turn it as well. With auto scale the step's move
+    is held short of what it measured to at the last tick (approach_way; physics.approach_share())."""
     orbiting = dict_controls.get("orbit", 0.0) > 0.0 and selected_obj_bool
     if drone_obj:
         commands = {key: 0.0 if orbiting and key != "throttle" else dict_controls.get(key, 0.0) for key in STICKS}
-        physics.step_frame(scene, drone_obj, commands, gravity.pull(), hud.recorded())
+        physics.step_frame(scene, drone_obj, commands, gravity.pull(), hud.recorded(), approach_way)
 
 
 def start_physics(context, report=None):
@@ -242,6 +246,8 @@ def start_physics(context, report=None):
         if report is not None:
             report({'ERROR'}, "Eternal Return core not installed for this platform: can't fly")
         return False
+    global approach_way
+    approach_way = None
     scene = context.scene
     gravity.set_pull((0.0, 0.0, rig_gravity()))
     physics.take_over(drone_obj, scene, context.evaluated_depsgraph_get(), scene.flight_options.record)
@@ -305,6 +311,7 @@ class FlightFeatures:
         global dict_controls
         global selected_obj
         global selected_obj_bool
+        global approach_way
 
         # The four flight axes by the core (physics.sticks_to_commands(), which also gives the physics the flight mode)
         dict_controls = controls.convert(dict_controls_raw, context.scene)
@@ -376,6 +383,8 @@ class FlightFeatures:
                 self._auto_scale_carry = 1.0
 
             self._selected_obj_diff_vector = selected_obj_diff_vector
+            approach_way = (tuple(self.get_split_axes_vector(selected_obj_diff_vector, "auto_scale"))
+                            if auto_scale and selected_obj_bool else None)
 
             bounded = bpy.context.scene.control_settings.bounded
             if dict_controls["scale"] != 1.0:

@@ -121,6 +121,9 @@ class DroneRecording(bpy.types.PropertyGroup):
                                                                f"({NO_GROUND:g} for none)")
     auto_level: bpy.props.FloatProperty(name="Auto-Level", description="Auto-level strength (0 to 1)")
     angle_limit: bpy.props.FloatProperty(name="Angle Limit", description=f"In radians ({NO_ANGLE_LIMIT:g} for none)")
+    approach: bpy.props.FloatProperty(name="Approach", default=1.0,
+                                      description="The share of the step's move that was made (1: all of it; less: "
+                                                  "auto scale held it short of what it measures to)")
     # What the HUD showed (hud.py: recorded()), so a replay shows it too
     hud_axes: bpy.props.FloatVectorProperty(name="HUD Sticks", size=4, description="The sticks' positions (-1 to 1)")
     hud_altitude: bpy.props.FloatVectorProperty(name="HUD Altitude", size=2, description="log10 meters, sign")
@@ -132,7 +135,12 @@ class DroneRecording(bpy.types.PropertyGroup):
 # The inputs a frame's step is given, as keyed: (DroneRecording property, size)
 CHANNELS = (("thrust", 1), ("pitch_rate", 1), ("roll_rate", 1), ("yaw_rate", 1), ("gravity", 3), ("mass", 1),
             ("drag_coefficient", 1), ("air_density", 1), ("reference_area", 1), ("ground", 1), ("auto_level", 1),
-            ("angle_limit", 1))
+            ("angle_limit", 1), ("approach", 1))
+# What a channel was on a frame of a recording made before the channel was: every other one 0
+UNKEYED = {"approach": 1.0}
+# With auto scale, a step's move carries the drone at most this share of the way to what auto scale measures to (the
+# core's MOST_APPROACH, features.rs)
+MOST_APPROACH = 0.5
 # What the HUD showed on a recorded frame, as keyed: held from frame to frame
 HUD_CHANNELS = (("hud_axes", 4), ("hud_altitude", 2), ("hud_speed", 1), ("hud_scale", 1), ("hud_scale_speed", 1))
 
@@ -281,6 +289,7 @@ def frame_inputs(scene, drone_obj, commands, gravity):
         "drag_coefficient": drone_physics.drag_coefficient, "air_density": air_density(scene),
         "reference_area": drone_physics.reference_area, "ground": ground,
         "auto_level": level, "angle_limit": NO_ANGLE_LIMIT if limit is None else limit,
+        "approach": 1.0,
     }
 
 
@@ -288,7 +297,8 @@ def advance(drone_state, inputs, dt, recenter_distance):
     """One step of dt from drone_state with inputs (frame_inputs()), recentered: once the drone has drifted
     recenter_distance from the Drone object's origin, the state is moved back onto it, by the shift returned (else
     None), which the Drone object has to move by so the camera doesn't: far from the origin, float32 vertices would make
-    it shake"""
+    it shake. Of the step's move only the inputs' "approach" share is made (approach_share(); its velocity and turn
+    whole)"""
     commands = core.Commands(thrust=inputs["thrust"], pitch_rate=inputs["pitch_rate"], roll_rate=inputs["roll_rate"],
                              yaw_rate=inputs["yaw_rate"])
     params = core.DroneParams(
@@ -298,16 +308,36 @@ def advance(drone_state, inputs, dt, recenter_distance):
         auto_level_strength=inputs["auto_level"],
         angle_limit=None if inputs["angle_limit"] < 0.0 else inputs["angle_limit"],
     )
+    before = drone_state.position
     drone_state = core.step(drone_state, commands, params, dt)
+    share = inputs.get("approach", 1.0)
+    if share < 1.0:
+        held = tuple(a + share * (b - a) for a, b in zip(before, drone_state.position))
+        drone_state = core.DroneState(held, drone_state.velocity, drone_state.orientation)
     position = drone_state.position
     if math.hypot(*position) > recenter_distance:
         return core.DroneState((0.0, 0.0, 0.0), drone_state.velocity, drone_state.orientation), position
     return drone_state, None
 
 
-def step_frame(scene, drone_obj, commands, gravity, hud_values=None):
+def approach_share(moved, way):
+    """How much of a step's move (moved, world units) is made, with auto scale: all of it, unless it would carry the
+    drone more than MOST_APPROACH of the way to what auto scale measured to at the last tick (way: from the drone to
+    it, along auto scale's Split Axes): then just that far. Auto scale shrinks the drone after the move, by the
+    distance the move left: a move as long as the distance went through what it measures to (a drone grown up to a
+    surface, flying 0.7 of its meters a step at 100 N, came out on the far side of it), and one nearly as long shrank
+    the drone almost to nothing in one step. Held to that share, the drone shrinks no more than twice a step coming in
+    and never gets there, as auto scale keeping up all through the step would have it. A slower move is made exactly
+    as it was. (The core's approach_share(), features.rs: the same in the Godot flight.)"""
+    toward, square = sum(a * b for a, b in zip(moved, way)), sum(a * a for a in way)
+    return MOST_APPROACH * square / toward if toward > MOST_APPROACH * square else 1.0
+
+
+def step_frame(scene, drone_obj, commands, gravity, hud_values=None, way=None):
     """Fly the drone into the scene's current frame, before it's evaluated: one step of 1 / fps with commands (the
-    four flight axes, keyed as sticks_to_commands() returns them), then the mesh moved there. Recording, what the HUD
+    four flight axes, keyed as sticks_to_commands() returns them), then the mesh moved there; with way (from the drone
+    to what auto scale measures to, world units), its move held short of it (approach_share(), the share an input of
+    the step like the others: keyed, so a replay makes the same move). Recording, what the HUD
     shows (hud_values, Recording.key_hud()) is keyed too. Only a step from the
     frame before: a frame rendered again isn't flight, and a jump (scrubbing, playback starting over) isn't either.
     A recenter (advance(), at RECENTER_DISTANCE, or the recording's) moves the Drone object by the shift."""
@@ -321,10 +351,16 @@ def step_frame(scene, drone_obj, commands, gravity, hud_values=None):
 
     inputs = frame_inputs(scene, drone_obj, commands, gravity)
     if recording is not None:
-        inputs = recording.key_inputs(frame, inputs)
         dt, recenter_distance = recording.dt, recording.recenter_distance
     else:
         dt, recenter_distance = scene.render.fps_base / scene.render.fps, RECENTER_DISTANCE
+    if way is not None:
+        # The move the step would make, in world units (the Drone object's axes and scale)
+        whole, _ = advance(state, inputs, dt, math.inf)
+        local = mathutils.Vector([b - a for a, b in zip(state.position, whole.position)])
+        inputs["approach"] = approach_share(drone_obj.matrix_world.to_3x3() @ local, way)
+    if recording is not None:
+        inputs = recording.key_inputs(frame, inputs)
     state, shift = advance(state, inputs, dt, recenter_distance)
     if shift is not None:
         drone_obj.matrix_world = drone_obj.matrix_world @ mathutils.Matrix.Translation(shift)
@@ -523,7 +559,7 @@ class Recording:
             values = []
             for index in range(size):
                 fcurve = self.fcurves.get((f"drone_recording.{name}", index))
-                values.append(fcurve.evaluate(at) if fcurve is not None else 0.0)
+                values.append(fcurve.evaluate(at) if fcurve is not None else UNKEYED.get(name, 0.0))
             inputs[name] = tuple(values) if size > 1 else values[0]
         return inputs
 
