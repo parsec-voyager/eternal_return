@@ -96,6 +96,22 @@ def add_driver(socket, index, expression, variables):
     driver.expression = expression
 
 
+# The fog's distance, driven: the scene's fog_distance, the same share of the way to where the view ends as with lens
+# clip at rest (the scene's Clip Start times 100,000: the add-on's solid_sky.fog_distance(), which Solid mode's fog and
+# the Godot host draw by too), so the fog grows and shrinks with the drone and with its lens clip and always hides
+# the view's end. Never 0, which would divide by 0 and switch the driver off for the session.
+FOG_DISTANCE_DRIVER = "max(0.000001, f * e / (c * 100000))"
+
+
+def drive_fog_distance(socket, scene):
+    """socket (the Fog group's distance) driven by FOG_DISTANCE_DRIVER, in place of whatever drove it"""
+    socket.driver_remove("default_value")
+    camera = bpy.data.objects["Drone_Camera"]
+    add_driver(socket, None, FOG_DISTANCE_DRIVER,
+               {"f": ('SCENE', scene, '["fog_distance"]'), "e": ('CAMERA', camera.data, 'clip_end'),
+                "c": ('SCENE', scene, 'control_settings.default_clip_start')})
+
+
 def drive_fog_color(socket, scene):
     for index in range(3):
         add_driver(socket, index, "c", {"c": ('SCENE', scene, f'["fog_color"][{index}]')})
@@ -201,9 +217,7 @@ def fog_shading(scene, earth=False, sun=None, sun_height=None):
     links.new(color_socket(total.outputs, 'Result'), emission.inputs['Color'])
     links.new(emission.outputs[0], group_out.inputs['Shader'])
 
-    # Never 0, which would divide by 0 and switch the driver off for the session
-    add_driver(distance.outputs[0], None, "max(0.000001, f * s)",
-               {"f": ('SCENE', scene, '["fog_distance"]'), "s": (bpy.data.objects["Drone_Camera"], 'SCALE_AVG')})
+    drive_fog_distance(distance.outputs[0], scene)
     drive_fog_color(sky.outputs[0], scene)
     return group
 

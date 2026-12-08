@@ -280,7 +280,7 @@ class ScalingSettings:
 
     solid_fog: bpy.props.BoolProperty(
         name="Solid Fog",
-        description="Draw the map's fog in Solid mode too, as in Rendered: far things fade into the fog color, at the scene's fog_distance times the drone's scale. Maps without fog, and the Earth's, are left as they are.",
+        description="Draw the map's fog in Solid mode too, as in Rendered: far things fade into the fog color, at the scene's fog_distance times the drone's scale and its lens clip. Maps without fog, and the Earth's, are left as they are.",
         default=True
     )
 

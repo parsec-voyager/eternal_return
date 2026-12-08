@@ -1861,12 +1861,14 @@ def fog_rows(scene, obj, world, camera, drone_scale, pixels_per_tangent):
     true: their error on screen, "tiles_error", over it, per unit of distance). On the Earth (meters_log2()), the
     Earth's own air, whatever the drone's scale (CLEAR_AIR): the scene's fog_distance is meters at sea level, thinning
     with height, so the fog doesn't draw back as the drone grows, and climbing out to see the globe, it's seen through
-    the air's thin shell. On any other sphere, fog_distance drone sizes, as on every map."""
+    the air's thin shell. On any other sphere, fog_distance drone sizes as far as the view ends, as on every map."""
     color = tuple(scene.get("fog_color", (0.114, 0.352, 0.913)))[:3]
     distance = float(scene.get("fog_distance", 23000.0))
     air = air_view(obj, world, camera)
     if air is None:
-        return tiles3d.fog_rows(color, distance * drone_scale)
+        # (as far as the view ends: solid_sky.fog_distance(), every map's)
+        from . import solid_sky
+        return tiles3d.fog_rows(color, solid_sky.fog_distance(scene))
     height_world, center, up, per_meter = air
     # The clear air never more than the whole fog, so a fog_distance past the clear air's own still thins it all away
     fog = [1.0 / (distance * e) for e in tiles3d.EXTINCTION]

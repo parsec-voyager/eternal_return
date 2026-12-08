@@ -967,8 +967,10 @@ class Floor:
         here = mapping.c_at((camera_location.x + offset[0], camera_location.y + offset[1]))
         from_reference = exact_difference_scaled(here, self.reference.c, exponent)
         camera = bpy.data.objects.get(CAMERA_NAME)
-        drone_scale = camera.matrix_world.to_scale()[0] if camera else 1.0
         fog_color = tuple(scene.get("fog_color", (0.114, 0.352, 0.913)))[:3]
+        # (as far as the view ends: solid_sky.fog_distance(), every map's)
+        from . import solid_sky
+        fog_distance = solid_sky.fog_distance(scene, camera)
 
         resolution = self.current_resolution(obj)
         region = context.region
@@ -1000,7 +1002,7 @@ class Floor:
             "cameraFromReference": (from_reference.real, from_reference.imag),
             "height": height,
             "unitsPerHeight": units_scaled,
-            "fogDistance": float(scene.get("fog_distance", 23000.0)) * drone_scale,
+            "fogDistance": fog_distance,
             "colorDensity": float(setting(obj, "color_density")),
             "colorPhase": (time.time() * float(setting(obj, "color_speed"))) % 1.0,
             "filamentGlow": float(setting(obj, "filament_glow")),

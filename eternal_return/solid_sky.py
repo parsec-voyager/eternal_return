@@ -14,8 +14,8 @@ channels, and is depth-tested against them. So the fog is see-through layers of 
 each drawn only where the meshes are farther: a pixel is covered by every layer nearer than its mesh, and they add up to
 the fog that far. The layers are spaced so each covers an equal share of what's still seen, and each pixel's layer is
 moved a share of the way to the next by a fixed noise pattern (dithering), so their steps don't show as rings. Distances
-are the scene's fog_distance times the drone camera's scale, as Rendered's are (fog_look.py), so the fog grows and
-shrinks with the drone and loops look the same.
+are the scene's fog_distance as far as the view ends (fog_distance()), as Rendered's are (fog_look.py), so the fog
+grows and shrinks with the drone and with its lens clip, and loops look the same.
 
 Rendered's fog fades each of a surface's channels at its own distance while the sky's light builds up at another, so
 far things go dark blue before they're gone; with one alpha, Solid can't fade a channel alone. So the layers fade the
@@ -42,6 +42,8 @@ COLLECTION = "Solid_sky"
 _owner = object()
 
 FOG_GROUP = "Fog"                   # fog_look.py's shader group: a map has Rendered fog
+# The camera's clip end over the scene's Clip Start with lens clip at rest (Reset Lens Clip's, flight.py)
+CLIP_SPAN = 100_000
 FOG_LAYERS = 16
 # Rendered's fog, in fog distances (fog_look.py): each channel's surface light fades to 1 / e (red, green, blue), and
 # the sky's light builds up to 1 - 1 / e: the stylized look and Earth's air
@@ -82,6 +84,25 @@ def update(*_args):
     hide = shading in {'MATERIAL', 'RENDERED'}
     if collection.hide_viewport != hide:
         collection.hide_viewport = hide
+
+
+def fog_distance(scene, camera=None):
+    """The fog's distance now (world units): the scene's fog_distance, the same share of the way to where the view
+    ends as with lens clip at rest (the scene's Clip Start times CLIP_SPAN), so the fog always hides that edge. With
+    lens clip untouched that is fog_distance times the drone camera's scale, growing and shrinking with the drone;
+    the clip end pulled in or pushed out (the Lens Clip control without Bounded, the drone scaled without Scale Lens
+    Clip) takes the fog with it. At the drone's scale alone, a lens clip pulled in to see things up close ended the
+    view short of the fog: the far side of a map cut off sharp (the user's, 7 December 2026: "have the fog follow the
+    lens clip"). The Godot host's the same (its drone.rs's fog_distance()), and Rendered's driver (fog_look.py)."""
+    distance = float(scene.get("fog_distance", 23000.0))
+    camera = camera or bpy.data.objects.get("Drone_Camera")
+    if camera is None or camera.type != 'CAMERA':
+        return distance
+    settings = getattr(scene, "control_settings", None)
+    rest = float(settings.default_clip_start) * CLIP_SPAN if settings is not None else 0.0
+    if rest > 0.0:
+        return distance * camera.data.clip_end / rest
+    return distance * camera.matrix_world.to_scale().x
 
 
 def fog_look(scene):
@@ -259,7 +280,7 @@ class Fog:
         corner = max(math.hypot((sx - ray[2]) / ray[0], (sy - ray[3]) / ray[1])
                      for sx in (-1.0, 1.0) for sy in (-1.0, 1.0))
         cosine = 1.0 / math.sqrt(1.0 + corner * corner)
-        distance = float(scene["fog_distance"]) * camera.matrix_world.to_scale().x
+        distance = fog_distance(scene, camera)
         if not distance > 0.0:
             return
         color = tuple(scene["fog_color"])[:3]
