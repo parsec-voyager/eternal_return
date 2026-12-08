@@ -996,6 +996,23 @@ def wanted_levels(lattice, world, settings, h, high, below=None):
     return list(range(max(first, coarse[0] - step), fine[-1] + 1 + step))
 
 
+def whole_from_afar(lattice, world, settings, h, window, below=None):
+    """The coarsest level alone, if it's kept whole (lattice.first_radius(): all of it stands, built once) and the
+    drone is above every level: [] otherwise. By its height alone a level is wanted only while its cells are 1 /
+    fade[1] of the height or more (wanted_levels()), so a few of the coarsest cells' lengths off every frame of the
+    map was gone at once, the bare floor left. Whole, it stands already, and from afar it is what the map looks like:
+    it stays however far off the drone is (the user's, 7 December 2026, of the Godot host: "i want them to always be
+    visible"; its frames.rs does the same for its Whole Frame Levels)."""
+    first = int(setting(settings, "first_level"))
+    size = lattice.cell_sizes(world, [first], below).get(first)
+    if size is None or not (math.isfinite(size) and math.isfinite(h) and 0.0 < size < h):
+        return []
+    cells = window / size + float(setting(settings, "margin"))
+    if not math.isinf(lattice.first_radius(world, first, float(setting(settings, "build")), cells)):
+        return []
+    return [first]
+
+
 def level_step(lattice):
     return getattr(lattice, "level_step", 1)
 
@@ -1104,8 +1121,10 @@ def settle(obj, camera_world, budget=BUILD_BUDGET, view=None, flying=False):
     # Each level's cells measured where the drone is, as its floor's are
     below = lattice.below(obj, world, q)
     wanted = wanted_levels(lattice, world, settings, h, 2.0 * exact_from * h, below)
-    sizes = lattice.cell_sizes(world, wanted, below)
     first = int(setting(settings, "first_level"))
+    if not wanted:
+        wanted = whole_from_afar(lattice, world, settings, h, window, below)
+    sizes = lattice.cell_sizes(world, wanted, below)
     # The boundary between giant levels and instanced ones: a level becomes giant once its cells are 2 exact_from
     # drone heights, and instanced again under exact_from, once its instances are built (rising: every such level at
     # once, the finest first, handed over in turn from the boundary down; climbing, one at a time, each waiting its build
