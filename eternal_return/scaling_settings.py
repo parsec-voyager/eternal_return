@@ -320,7 +320,7 @@ class ScalingSettings:
     default_clip_start: bpy.props.FloatProperty(
         name="Default Clip Start", 
         description="The default clip start length of the Drone_Camera object. This value also serves as the lower bound if Bounded is enabled. The default clip end length is 100,000 times the default clip start length.",
-        default=0.5,
+        default=1.0,
         min=0.000_001
     )
 

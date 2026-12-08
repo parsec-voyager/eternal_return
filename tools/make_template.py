@@ -24,8 +24,8 @@ It won't replace an existing file without --overwrite (Blender keeps the old one
   kept for new objects, and the EEVEE settings the fog maps use: no shadows or ray tracing, which the fog's
   emission-only materials don't use (the sun's shadows then don't render either), and 4 viewport samples.
 - --fog earth (the default) is Earth's air, clear up close and blue only at mountain distances, 23 km visibility at
-  scale 1. --fog stylized is the thicker blue fog, 60 m. Either way the drone camera's clip is the add-on's: a 0.5 m
-  clip start (Default Clip Start) and 100,000 times that, 50 km, past where Earth's air has
+  scale 1. --fog stylized is the thicker blue fog, 60 m. Either way the drone camera's clip is the add-on's: a 1 m
+  clip start (Default Clip Start) and 100,000 times that, 100 km, past where Earth's air has
   hidden everything, so the fog ends the view rather than a hard edge. The fog shows in the Rendered viewport
   (Z > Rendered).
 """
@@ -58,7 +58,7 @@ RESOLUTION = (1920, 1080)
 # throttle on 5 and scale on 2. The wrap settings are what the last config clicked left, which the next click resets.
 CONTROLS = {
     "throttle_invert": True, "scale_invert": False, "loop": True, "loop_factor": 8.0, "keep_drone_at_origin": True,
-    "auto_deselect": True, "bounded": True, "auto_brake": True, "default_clip_start": 0.5,
+    "auto_deselect": True, "bounded": True, "auto_brake": True, "default_clip_start": 1.0,
     "wrap_split_axes_y": False, "wrap_split_axes_z": False, "wrap_range_x": (-1.8886380195617676, 2.1113619804382324),
 }
 AXIS_MAPPING = {"throttle": "5", "scale": "2"}
