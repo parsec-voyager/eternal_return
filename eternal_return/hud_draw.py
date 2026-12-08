@@ -71,29 +71,29 @@ def to_hud(view_rotation, world_direction):
 
 
 def flight_lines(view_matrix, drone_eval, clip_start=0.0):
-    """The horizon's and velocity marker's lines in the HUD's space: polylines with their thickness (radius), dots,
-    centers with their radius, and the dots that go under the rest of the HUD. view_matrix is the view's (world to
-    view), drone_eval the Drone's evaluated object (or None), clip_start the camera's (world units).
+    """The horizon and the velocity marker in the HUD's space: the horizon's circles (polylines with their thickness,
+    a radius), its dots (centers with their radius), and the velocity marker's lines. view_matrix is the view's
+    (world to view), drone_eval the Drone's evaluated object (or None), clip_start the camera's (world units).
 
-    The horizon's down dot on a selected object is the mark of a place in the map: drawn first, so it is behind the
-    HUD's other parts where they meet, and not at all with its place nearer than the view starts, where nothing is
-    seen (the user's, 7 December 2026, of the Godot host's HUD, which draws its marks the same way)."""
+    The horizon's down dot on a selected object is the mark of a place in the map: not given with its place nearer
+    than the view starts, where nothing is seen (the user's, 7 December 2026, of the Godot host's HUD, which draws
+    its marks the same way)."""
     view_rotation = view_matrix.to_3x3().normalized()
-    curves, dots, under = [], [], []
+    circles, dots, marker = [], [], []
     if bpy.context.scene.control_settings.horizon:
         down = horizon.world_down(view_matrix.inverted().translation)
         if down is not None:
             hud_down = to_hud(view_rotation, down)
-            curves, dots = horizon.lines(hud_down)
+            circles, dots = horizon.lines(hud_down)
             # (lines() gives the down dot first, if it's in view)
-            if horizon.placed() and hud_down[2] / down.length > horizon.MIN_VIEW_Z and dots:
-                under, dots = ([dots[0]] if down.length >= clip_start else []), dots[1:]
+            if horizon.placed() and hud_down[2] / down.length > horizon.MIN_VIEW_Z and dots and down.length < clip_start:
+                dots = dots[1:]
     if velocity._shown and drone_eval is not None:
         local = velocity.drone_velocity(drone_eval)
         if local is not None:
             world = drone_eval.matrix_world.to_3x3().normalized() @ Vector(local)
-            curves = curves + velocity.lines(to_hud(view_rotation, world), Vector(local).length)
-    return curves, dots, under
+            marker = velocity.lines(to_hud(view_rotation, world), Vector(local).length)
+    return circles, dots, marker
 
 
 class View:
@@ -115,10 +115,13 @@ class View:
         return ((clip.x / clip.w + 1.0) * self.size[0] / 2.0, (clip.y / clip.w + 1.0) * self.size[1] / 2.0)
 
 
-def draw(context, view, fills, bands, layers, dots, under=()):
+def draw(context, view, fills, bands, layers, horizon_parts=((), ())):
     """Draw the HUD's shapes in the view, carried from the HUD's space into the view's, lines in pixels as thick as
-    they are at their depth: the dots that go under the rest (under), then fills (triangles) in the HUD's color, then
-    bands (triangles) in the deadzones', then layers, (polylines, color) in order, then dots in the HUD's color"""
+    they are at their depth: the horizon first (horizon_parts: its circles, polylines, and its dots, in the HUD's
+    color), so where the rest of the HUD meets it the horizon is behind, as in the Godot host's headset (the user's,
+    7 December 2026: "when the rest of the hud overlaps them, they should appear behind, like what the rest of
+    horizon does"); then fills (triangles) in the HUD's color, bands (triangles) in the deadzones', and layers,
+    (polylines, color) in order"""
     color, _marks, band = colors(context)
     gpu.matrix.push()
     gpu.matrix.load_identity()
@@ -151,21 +154,25 @@ def draw(context, view, fills, bands, layers, dots, under=()):
                                                axis=1) for center, rim in zip([c for c, _r in dots], rims)]), color)
             polylines(rims, DOT_EDGE, color)
 
-        if under:
-            disks(under)
-        if len(fills):
-            triangles(fills, color)
-        if len(bands):
-            triangles(bands, band)
-        for curves, tint in layers:
+        def curves_of(curves, tint):
             by_width = {}
             for points, radius in curves:
                 points = np.asarray(points, dtype=np.float64)
                 by_width.setdefault(round(2.0 * radius * view.pixels / float(points[0][2]), 3), []).append(points)
             for width, group in by_width.items():
                 polylines(group, max(width, 1.0), tint)
+
+        circles, dots = horizon_parts
+        if circles:
+            curves_of(circles, color)
         if dots:
             disks(dots)
+        if len(fills):
+            triangles(fills, color)
+        if len(bands):
+            triangles(bands, band)
+        for curves, tint in layers:
+            curves_of(curves, tint)
     finally:
         gpu.state.blend_set('NONE')
         gpu.state.depth_mask_set(True)
@@ -213,16 +220,16 @@ def draw_hud():
     shapes = hud.shapes(context.scene.drone_hud)
     color, marks, _bands = colors(context)
     layers = [(shapes["lines"], color), (shapes["marks"], marks)]
-    dots, under = [], []
+    circles, dots = [], []
     if flying(context) and (horizon._level is not None or velocity._shown):
         from . import flight
         drone = flight.drone_obj
         drone_eval = drone.evaluated_get(context.evaluated_depsgraph_get()) if drone is not None else None
-        curves, dots, under = flight_lines(context.region_data.view_matrix, drone_eval,
-                                           hud_camera(context).data.clip_start)
-        layers.insert(0, (curves, color))
-    if len(shapes["fills"]) or any(curves for curves, _tint in layers) or dots or under:
-        draw(context, View(context), shapes["fills"], shapes["bands"], layers, dots, under)
+        circles, dots, marker = flight_lines(context.region_data.view_matrix, drone_eval,
+                                             hud_camera(context).data.clip_start)
+        layers.insert(0, (marker, color))
+    if len(shapes["fills"]) or any(curves for curves, _tint in layers) or circles or dots:
+        draw(context, View(context), shapes["fills"], shapes["bands"], layers, (circles, dots))
 
 
 @background.foreground
