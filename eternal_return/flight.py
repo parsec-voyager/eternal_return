@@ -1013,6 +1013,12 @@ class FlightFeatures:
         or nothing is down. At the end of the tick, so the next frame draws the newest measure."""
         level = self.get_horizon_level() if bpy.context.scene.control_settings.horizon else {}
         horizon.set_level(**level)
+        # Orbit's pivot's mark, while orbit turns the drone about something selected (the HUD's Orbit Pivot): the point
+        # rotate_drone() turns it about
+        orbiting = (dict_controls.get("orbit", 0.0) > 0.0 and selected_obj_bool
+                    and bpy.context.scene.drone_hud.orbit_pivot)
+        horizon.set_pivot(get_camera_matrix().translation + mathutils.Vector(self.get_pivot_vector(selected_obj))
+                          if orbiting else None)
 
     def get_horizon_level(self):
         """What the horizon is level with, as horizon.set_level()'s arguments: nothing, a down direction, or a pivot
@@ -1912,6 +1918,7 @@ class FlightFeatures:
         # Nothing measures the horizon once flying stops, and the drone may be moved anywhere. The velocity marker would
         # go on showing the flight's last velocity.
         horizon.set_level()
+        horizon.set_pivot()
         velocity.set_shown(False)
 
         # Store end frame

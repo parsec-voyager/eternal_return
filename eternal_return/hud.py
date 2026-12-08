@@ -107,6 +107,10 @@ class DroneHUD(bpy.types.PropertyGroup):
     scale: bpy.props.BoolProperty(name="Scale", description="The drone's scale", default=True, update=tag_redraw)
     scale_speed: bpy.props.BoolProperty(name="Scale Speed", description="How fast the drone's scale changes",
                                         default=False, update=tag_redraw)
+    orbit_pivot: bpy.props.BoolProperty(
+        name="Orbit Pivot", description="While orbit is on with something selected, a mark on the point the drone "
+                                        "turns about: a bullseye, where the horizon's dots are plain",
+        default=True, update=tag_redraw)
     translucent: bpy.props.BoolProperty(
         name="Translucent", description="Every part of the HUD see-through, half as strong, so the map shows through "
                                         "it", default=False, update=tag_redraw)     # (not In Renders' objects)

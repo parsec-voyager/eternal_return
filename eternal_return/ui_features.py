@@ -51,6 +51,7 @@ class ER_PT_UI_HUD(bpy.types.Panel):
         options.prop(control_settings, "horizon_mesh", text="To Mesh")
         row = layout.row()
         row.prop(control_settings, "velocity", text="Velocity")
+        row.prop(settings, "orbit_pivot")
         row = layout.row()
         row.prop(control_settings, "solid_fog", text="Solid Fog")
 

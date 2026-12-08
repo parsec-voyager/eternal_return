@@ -69,6 +69,30 @@ DOT_DEPTH = 0.1035
 # What the next draws are level with: set_level()'s arguments, or None while hidden
 _level = None
 
+# Orbit's pivot's mark: a bullseye where the dots are plain, a little wider than they are; its rings' radii, of its
+# own, the widest first (the Godot host's hud.gd's PIVOT_ANGLE and PIVOT_RINGS)
+PIVOT_RADIUS = 1.3 * DOT_RADIUS
+PIVOT_RINGS = (1.0, 0.68, 0.34)
+# The world space point orbit turns the drone about, while it does: set_pivot()'s, or None
+_pivot = None
+
+
+def set_pivot(point=None):
+    """Mark the point orbit turns the drone about (world space), or with none, no mark"""
+    global _pivot
+    _pivot = None if point is None else Vector(point)
+
+
+def pivot_disks(hud_direction):
+    """Orbit's pivot's mark in the HUD's space, toward hud_direction (a direction there): its disks, each a center and
+    a radius, the widest first, in the dots' plane; none with the pivot out of view"""
+    direction = np.asarray(hud_direction, dtype=np.float64)
+    length = float(np.linalg.norm(direction))
+    if not length > 0.0 or direction[2] / length <= MIN_VIEW_Z:
+        return []
+    center = direction * (DOT_DEPTH / direction[2])
+    return [(center, PIVOT_RADIUS * ring) for ring in PIVOT_RINGS]
+
 
 def set_level(down=None, pivot=None, pivot_axes=(1.0, 1.0, 1.0), pivot_rotation=(0.0, 0.0, 0.0)):
     """Level the horizon with down, a world space direction, or with the direction from the drone camera to pivot, a
