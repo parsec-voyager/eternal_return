@@ -84,6 +84,12 @@ def set_level(down=None, pivot=None, pivot_axes=(1.0, 1.0, 1.0), pivot_rotation=
               "pivot_rotation": Euler(pivot_rotation).to_matrix()}
 
 
+def placed():
+    """Whether the horizon is level with a point in the map (the selected object's, set_level()'s pivot), not with a
+    direction alone: its down dot is then that point's mark"""
+    return _level is not None and _level["pivot"] is not None
+
+
 def world_down(camera_location):
     """The world space direction the horizon is level with, from the drone camera at camera_location (where the draw
     has it), not normalized; None while hidden or the camera is right on the pivot"""

@@ -84,6 +84,10 @@ def tag_redraw(_settings=None, context=None):
                 area.tag_redraw()
 
 
+# The HUD's strength with Translucent on (the Godot host's hud.gd's OPACITY)
+OPACITY = 0.5
+
+
 class DroneHUD(bpy.types.PropertyGroup):
     """The HUD's switches, the scene's"""
     crosshairs: bpy.props.BoolProperty(name="Crosshairs", description="Crosshairs in the ring", default=False,
@@ -103,6 +107,9 @@ class DroneHUD(bpy.types.PropertyGroup):
     scale: bpy.props.BoolProperty(name="Scale", description="The drone's scale", default=True, update=tag_redraw)
     scale_speed: bpy.props.BoolProperty(name="Scale Speed", description="How fast the drone's scale changes",
                                         default=False, update=tag_redraw)
+    translucent: bpy.props.BoolProperty(
+        name="Translucent", description="Every part of the HUD see-through, half as strong, so the map shows through "
+                                        "it", default=False, update=tag_redraw)     # (not In Renders' objects)
     in_renders: bpy.props.BoolProperty(
         name="In Renders", description="Show the HUD in renders through the drone camera too, as objects under it "
                                        "(a recorded flight's HUD frame by frame). Locks the interface while rendering",
