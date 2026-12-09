@@ -110,8 +110,8 @@ class DroneHUD(bpy.types.PropertyGroup):
     scale_speed: bpy.props.BoolProperty(name="Scale Speed", description="How fast the drone's scale changes",
                                         default=False, update=tag_redraw)
     date_time: bpy.props.BoolProperty(
-        name="Date and Time", description="This machine's clock: the date and time, as YYYY-MM-DD HH:MM:SS, last "
-                                          "among the readouts", default=False, update=tag_redraw)
+        name="Date and Time", description="This machine's clock: the date, the day of the week and the time, as "
+                                          "YYYY-MM-DD Wed HH:MM:SS, last among the readouts", default=False, update=tag_redraw)
     orbit_pivot: bpy.props.BoolProperty(
         name="Orbit Pivot", description="While orbit is on with something selected, a mark on the point the drone "
                                         "turns about: a bullseye, where the horizon's dots are plain",
@@ -131,9 +131,12 @@ def in_renders_changed(scene):
 
 
 def clock():
-    """This machine's date and time, local, as YYYY-MM-DD HH:MM:SS (the Date and Time readout: not a reading of the
-    flight, so it's read as the HUD is drawn, and not recorded with it)"""
-    return time.strftime("%Y-%m-%d %H:%M:%S")
+    """This machine's date and time, local, as YYYY-MM-DD Www HH:MM:SS, the day of the week (Wed) between the date and
+    the time (the Date and Time readout: not a reading of the flight, so it's read as the HUD is drawn, and not
+    recorded with it). The day by name here, not strftime's %a, which follows the locale"""
+    now = time.localtime()
+    return time.strftime("%Y-%m-%d ", now) + ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[now.tm_wday] + \
+        time.strftime(" %H:%M:%S", now)
 
 
 def shown_lines(scene):
