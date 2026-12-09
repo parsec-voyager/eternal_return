@@ -43,7 +43,7 @@ class ER_PT_UI_HUD(bpy.types.Panel):
         options = feature_options(layout, settings.gimbals)
         options.prop(settings, "gimbal_values", text="Gimbal Values")
         options.prop(settings, "deadzones", text="Deadzones")
-        switches(("altitude", "speed", "scale", "scale_speed"))
+        switches(("altitude", "speed", "scale", "scale_speed", "date_time"))
         switches(("translucent", "in_renders"))
 
         layout.prop(control_settings, "horizon", text="Horizon")

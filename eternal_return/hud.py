@@ -10,13 +10,14 @@ clip start, whatever the drone's scale, so the HUD sits just past the lens clip 
   and with Deadzones, the stick positions the deadzone of the control on each axis takes in, shaded
   (deadzone_band())
 - the readouts, bottom right: Altitude, Speed, Scale and Scale Speed, measured by the flight (odometer.py), written
-  out by readouts.py
+  out by readouts.py, and Date and Time, this machine's clock
 - and drawn by hud_draw.py from their own modules, the horizon (horizon.py) and velocity marker (velocity.py).
 
 A recording keeps what the HUD showed on each frame (recorded(), physics.Recording.key_hud()), so its replay shows the
 same HUD, played back or rendered (replay()).
 """
 import math
+import time
 
 import bpy
 import numpy as np
@@ -57,7 +58,8 @@ READOUTS_SIZE = 0.0070854
 TEXT_DEPTH = 0.101
 
 # The readouts, top to bottom, by their settings
-LINES = (("Altitude", "altitude"), ("Speed", "speed"), ("Scale", "scale"), ("Scale Speed", "scale_speed"))
+LINES = (("Altitude", "altitude"), ("Speed", "speed"), ("Scale", "scale"), ("Scale Speed", "scale_speed"),
+         ("Date and Time", "date_time"))
 # The controls a stick axis can be mapped to (controls.py's control_axes), and those that go one way only,
 # from 0 (controls.convert())
 CONTROLS = ("throttle", "yaw", "pitch", "roll", "scale", "zoom", "orbit", "click", "camera", "lens_clip", "brake")
@@ -107,6 +109,9 @@ class DroneHUD(bpy.types.PropertyGroup):
     scale: bpy.props.BoolProperty(name="Scale", description="The drone's scale", default=True, update=tag_redraw)
     scale_speed: bpy.props.BoolProperty(name="Scale Speed", description="How fast the drone's scale changes",
                                         default=False, update=tag_redraw)
+    date_time: bpy.props.BoolProperty(
+        name="Date and Time", description="This machine's clock: the date and time, as YYYY-MM-DD HH:MM:SS, last "
+                                          "among the readouts", default=False, update=tag_redraw)
     orbit_pivot: bpy.props.BoolProperty(
         name="Orbit Pivot", description="While orbit is on with something selected, a mark on the point the drone "
                                         "turns about: a bullseye, where the horizon's dots are plain",
@@ -123,6 +128,12 @@ class DroneHUD(bpy.types.PropertyGroup):
 def in_renders_changed(scene):
     from . import hud_render
     hud_render.in_renders_changed(scene)
+
+
+def clock():
+    """This machine's date and time, local, as YYYY-MM-DD HH:MM:SS (the Date and Time readout: not a reading of the
+    flight, so it's read as the HUD is drawn, and not recorded with it)"""
+    return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def shown_lines(scene):
@@ -282,8 +293,9 @@ def shapes(settings):
                 texts.append((percent(axes[across]), (cx + side * (GIMBAL_HALF + VALUE_GAP), cy, TEXT_DEPTH),
                               VALUE_SIZE, 'LEFT' if side > 0 else 'RIGHT', 'MIDDLE'))
     for row, (name, prop) in enumerate(LINES):
-        if getattr(settings, prop) and lines.get(name):
-            texts.append((lines[name], (READOUTS_RIGHT, READOUTS_TOP + row * READOUTS_LINE, TEXT_DEPTH),
+        text = clock() if name == "Date and Time" else lines.get(name)
+        if getattr(settings, prop) and text:
+            texts.append((text, (READOUTS_RIGHT, READOUTS_TOP + row * READOUTS_LINE, TEXT_DEPTH),
                           READOUTS_SIZE, 'RIGHT', 'BASELINE'))
     return {"fills": np.array(fills, dtype=np.float64).reshape(-1, 3, 3),
             "bands": np.array(bands, dtype=np.float64).reshape(-1, 3, 3), "lines": drawn, "marks": marks,
