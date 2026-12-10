@@ -10,7 +10,10 @@ every face, and walks from a start (the drone's base).
 offset in steps, the base's offset, the foot and the normal within tolerance (1e-9) of their size, and the height
 too. Except by a corner on a smooth chart, where the core's walk also looks at the faces round the vertex that the
 Python walk can't cross to (below.rs: the vertex fix): there the core's point may be another face's, as long as it's no
-further. Also how long each way took. PASS or FAIL at the end.
+further. And past 2^32 cells across a face on such a chart, where the core searches a point found from far off
+(2^20 cells: a search of every face's start) again from the level's point nearest it (a float holds a height only so
+far from its base): there the base is the core's own, by the foot, and the face and the height (to 1e-6) must be the
+Python's, whose foot is the coarser. Also how long each way took. PASS or FAIL at the end.
 
 On a smooth chart the Python walk asks the core's chart for each face's nearest point too (SmoothChart.nearest()), so
 there what's held to the Python is the walk across faces and the search of every face; on a flat one, all of it.
@@ -32,6 +35,8 @@ TOLERANCE = 1e-9
 # The core's smooth::CORNER_BITS: past this many bits of cells across a face its walk looks round a vertex from near it
 # too, not only from on it (by_corner())
 CORNER_BITS = 32
+# The core's below::REBASE_CELLS: a point found from further off is searched again from the level's point nearest it
+REBASE_CELLS = 2.0 ** 20
 
 
 def main():
@@ -83,7 +88,7 @@ def main():
                 offset = np.array([rng.gauss(0.0, 1.0) for _ in range(3)])
                 points.append((offset / np.linalg.norm(offset) * units * world.rho, None))
             cases.append((world, points))
-        seconds, count, bad, fixed = [0.0, 0.0], 0, 0, 0
+        seconds, count, bad, fixed, rebased = [0.0, 0.0], 0, 0, 0, 0
         for world, points in cases:
             for p, start in points:
                 found = []
@@ -109,6 +114,11 @@ def main():
                 else:
                     if a.face != b.face or tuple(a.base) != tuple(b.base):
                         nearer = squared_distance(b) - squared_distance(a)
+                        if (a.face == b.face and deep(world) and float(np.abs(np.asarray(a.d, dtype=float)).max()) <= 1.0
+                                and float(np.abs(np.asarray(b.d, dtype=float)).max()) > REBASE_CELLS
+                                and abs(a.height - b.height) <= 1e-6 * max(abs(b.height), 1.0)):
+                            rebased += 1
+                            continue
                         if by_corner(world, b) and nearer >= -TOLERANCE * max(squared_distance(b), 1.0):
                             fixed += 1
                             if fixed <= 6:
@@ -129,8 +139,9 @@ def main():
                     failed += 1
                     if bad <= 6:
                         print(f"    DIFFERENT n {world.n} p {np.round(p, 6)} start {start}: " + "; ".join(problems[:3]))
-        print(f"{os.path.basename(folder.rstrip('/'))}: {count - bad - fixed} of {count} the same, {fixed} the core's nearer "
-              f"by a corner | core {1e3 * seconds[0]:.1f} ms, Python {1e3 * seconds[1]:.1f} ms")
+        print(f"{os.path.basename(folder.rstrip('/'))}: {count - bad - fixed - rebased} of {count} the same, {fixed} the "
+              f"core's nearer by a corner, {rebased} the core's from by the foot | core {1e3 * seconds[0]:.1f} ms, "
+              f"Python {1e3 * seconds[1]:.1f} ms")
     print("PASS" if not failed else f"FAIL ({failed} different)")
     return 1 if failed else 0
 
@@ -138,6 +149,12 @@ def main():
 def squared_distance(below):
     """The squared distance (units) from below's point to the surface's point it found"""
     return float(np.sum((below.q - below.foot) ** 2))
+
+
+def deep(world):
+    """Whether the core searches a point found from far off again from by its foot there (below.rs: a smooth chart's
+    vertex fix, past 2^CORNER_BITS cells across a face)"""
+    return not world.topology.chart.flat_cells and world.N.bit_length() > CORNER_BITS
 
 
 def by_corner(world, below):
