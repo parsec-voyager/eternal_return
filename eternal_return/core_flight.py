@@ -263,13 +263,19 @@ class CoreDrone:
         self.error_said = None
 
         # The drone as the rig has it: the Drone object's turn is the physics' frame, the triangle's state on it the
-        # rest of the drone's turn (the core's state: the add-on's last flight, or the flight harness's rest)
-        location, frame, scale = drone_obj.matrix_world.decompose()
+        # rest of the drone's turn (the core's state: the add-on's last flight, or the flight harness's rest). From
+        # its location, rotation and scale as they are now (matrix_basis: the Drone has no parent, unflyable()), as
+        # flight.get_camera_matrix() takes the camera's: its matrix_world is the depsgraph's last evaluation's, and a
+        # drone moved since (Keep Drone at Origin or Reset Locations just before the flight) was still where it had
+        # been there, the camera where it is now, and the way between them taken for the camera's place on the drone:
+        # it grew with the drone's scale, the drawn camera 28 units off the core's after a second of scaling up
+        world = drone_obj.matrix_basis.copy()
+        location, frame, scale = world.decompose()
         state = physics.state if physics.state is not None else physics.at_rest()
         frame = tuple(frame.normalized())
         turn = quaternion_multiply(frame, tuple(state.orientation))
         s = max(scale)
-        triangle = drone_obj.matrix_world @ Vector(state.position)
+        triangle = world @ Vector(state.position)
         camera = camera_matrix.translation
 
         # The camera on the drone: its turn (the triangle's own and the camera's on it; Camera Tilt) and its place on
@@ -420,7 +426,7 @@ class CoreDrone:
         core's drone followed to it, its place, turns, velocity and clip start's rest as they were, and put on the rig.
         Else the core's next frame put its old scale back."""
         state = dict(self.shown)
-        state["scale"] = exact(max(drone_obj.matrix_world.to_scale()))
+        state["scale"] = exact(max(drone_obj.matrix_basis.to_scale()))
         state["camera_scale"] = exact(drone_camera.scale.z)
         state["clip"] = exact((drone_camera.data.clip_start, drone_camera.data.clip_end))
         self.drone.follow(json.dumps(state))

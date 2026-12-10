@@ -6,7 +6,8 @@ share of its distance from the target), the drone's scale and the clip planes. T
 add-on's physics steps a frame at a time (1/60 s), the core's a tick at a time (0.01 s). Flown by the core, the probe
 also checks the rig Blender draws shows the core's pose. Some are flown again with Camera Tilt changed mid-flight
 (TILTED: tools/probes/tilt_change.py), the core's flight to follow it as the add-on's does, and some flown longer
-with other settings (LONGER: the scale held at its least without a loop).
+with other settings (LONGER: the scale held at its least without a loop), and some with the world moved off its first
+coordinates before the flight (MOVED).
 
 With --baseline <repo>, the add-on's flight is also flown by another checkout's add-on (the commit before, say) and
 compared to this one's with the switch off: they must match exactly.
@@ -84,6 +85,15 @@ TILTED = {"orbit_yaw_tilted": ("orbit_yaw", 1.0, None, ()),
 # flights hold it at the add-on's least scale (scaling_settings.DEFAULT_MIN_SCALE); the core's float64 flight, not
 # held, shrank on past it (its float32 matrix a scale of 0 by 25 s: core_flight.held_limits()).
 LONGER = {"scale_down_held": ("scale_loop", {"loop": False}, 20.0)}
+
+# Recorded scenarios flown again with the world moved off its first coordinates before the flight (Keep Drone at
+# Origin's move: tools/probes/world_moved.py), name: (the scenario, the probe). The two flights must agree as they do
+# unmoved. With the scene not evaluated after the move (world_moved_stale.py) the add-on's own flight starts from the
+# drone's old place in the harness, so the places are the move (6.2) apart throughout: there the check is the rig
+# against the core's pose, which was 28 off after a second of scaling up (the core's flight started from the Drone
+# object's stale matrix_world).
+MOVED = {"scale_up_moved": ("scale_up", "world_moved"), "auto_scale_moved": ("auto_scale_capped", "world_moved"),
+         "scale_up_moved_stale": ("scale_up", "world_moved_stale")}
 
 
 def scenarios():
@@ -249,6 +259,7 @@ def main():
              for name, (base, duration, sticks, probes) in TILTED.items()]
     runs += [(name, all_scenarios[base][:1] + (settings, all_scenarios[base][2], duration) + all_scenarios[base][4:], ())
              for name, (base, settings, duration) in LONGER.items()]
+    runs += [(name, all_scenarios[base], (probe,)) for name, (base, probe) in MOVED.items()]
     for name, (_description, settings, sticks, duration, axes), probes in runs:
         if args.only and name not in args.only:
             continue
