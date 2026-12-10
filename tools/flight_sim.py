@@ -1091,7 +1091,12 @@ def main():
                     continue
                 if offset.length > 0.0:
                     tracked["worst"] = max(tracked.get("worst", 0.0), across.length / offset.length)
-                m.drone_obj.matrix_world = Matrix.Translation(to_world.to_3x3() @ -across) @ m.drone_obj.matrix_world
+                nudge = to_world.to_3x3() @ -across
+                if getattr(getattr(m, "core_flight", None), "current", None) is not None:
+                    # Flown by the core (Fly by the Core): its drone moved with the pilot, as a map's recenter moves it
+                    m.rig_moved(1.0, nudge)
+                else:
+                    m.drone_obj.matrix_world = Matrix.Translation(nudge) @ m.drone_obj.matrix_world
                 # Seen by the camera now, or the next tick's hooks read the move as a wrap and moved the point with it
                 bpy.context.view_layer.update()
             continue

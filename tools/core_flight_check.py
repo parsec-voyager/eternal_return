@@ -9,12 +9,18 @@ also checks the rig Blender draws shows the core's pose.
 With --baseline <repo>, the add-on's flight is also flown by another checkout's add-on (the commit before, say) and
 compared to this one's with the switch off: they must match exactly.
 
+The maps (MAPS: the core repo's shadow run's dives, tools/core_shadow_all.py's, at a surface map, a sphere, the Earth
+and an endless fractal) fly the same way, the map's loops and recenters the host's, relabeling the core's drone. Their
+places don't compare (each loop and recenter relabels the world, the two flights a frame apart at times), so they're
+compared by what a relabel leaves as it was: the drone's height over the map in drone scales, and its depth (log2 of
+its true scale); and each flight's worst change of them from one frame to the next, a jump at a loop showing there.
+
 Run with the system Python, from anywhere:
 
-    python3 tools/core_flight_check.py <work dir> [--baseline <repo>] [scenario ...]
+    python3 tools/core_flight_check.py <work dir> [--baseline <repo>] [scenario or map ...]
 
-The features scene (~/blender_tests/features_vectors/features.blend) is copied into the work dir; nothing else is
-written.
+The features scene (~/blender_tests/features_vectors/features.blend) and each map flown are copied into the work dir
+(opened and saved there, their relative paths remapped to the originals); nothing else is written.
 """
 import argparse
 import importlib.util
@@ -29,6 +35,22 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = os.path.expanduser("~/workspaces/eternal_return_core")
 SCENE = os.path.expanduser("~/blender_tests/features_vectors/features.blend")
 TARGET = (0.0, 60.0, 0.0)
+TESTS = os.path.expanduser("~/blender_tests")
+# A dive (the core repo's core_shadow_all.py's): the click held from just after the start, the throttle eased in from
+# half a second to 1.5 s
+DIVE = lambda throttle: [{"t": 0.0, "throttle": 0.0, "click": 0}, {"t": 0.02, "click": 1}, {"t": 0.5, "throttle": 0.0},
+                         {"t": 1.5, "throttle": throttle}]
+SPHERE = {"start": {"click_select": "Sphere", "look_at": [0.0, 0.0, 0.0], "track": True}, "duration": 20.0,
+          "sticks": DIVE(0.6)}
+# name: (the map, its flight plan or a plan file's path)
+MAPS = {
+    "darb_dive": (f"{TESTS}/darb_surface/darb_torus.blend",
+                  {"start": {"click_select": "DarbTorus", "look_at": [0.0, -60.0859430858067, 8.782375786985668],
+                             "track": True}, "duration": 20.0, "sticks": DIVE(1.0)}),
+    "sphere_dive": (f"{TESTS}/sphere/sphere_cube.blend", SPHERE),
+    "earth_dive": (f"{TESTS}/sphere/earth/earth.blend", SPHERE),
+    "gems_dive": (f"{TESTS}/gem_galaxy/gem_galaxy.blend", f"{TESTS}/gem_galaxy/flights/gems_dive.json"),
+}
 
 
 def scenarios():
@@ -89,6 +111,54 @@ def compare(a, b, step=False):
     return (*worst, len(frames))
 
 
+def map_compare(a, b):
+    """How far two logs' flights on a map part, frame by frame (MAPS): (worst height ratio - 1, worst depth apart, frames
+    compared), and each flight's worst change from one frame to the next of its height (as a ratio - 1) and depth"""
+    frames = [(x, y) for x, y in zip(a["frames"], b["frames"]) if "height" in x and "height" in y and x["height"] > 0.0]
+    height = max((abs(y["height"] / x["height"] - 1.0) for x, y in frames), default=0.0)
+    depth = max((abs(y["depth"] - x["depth"]) for x, y in frames), default=0.0)
+
+    def jumps(log):
+        on = [f for f in log["frames"] if "height" in f and f["height"] > 0.0]
+        return (max((abs(y["height"] / x["height"] - 1.0) for x, y in zip(on, on[1:])), default=0.0),
+                max((abs(y["depth"] - x["depth"]) for x, y in zip(on, on[1:])), default=0.0))
+    return height, depth, len(frames), jumps(a), jumps(b)
+
+
+def fly_map(name, path, plan, work, baseline):
+    """A map's dive (MAPS) by the add-on and by the core, compared (map_compare()), in a copy of the map"""
+    scene = os.path.join(work, name + ".blend")
+    subprocess.run([BLENDER, "-b", path, "--python-expr",
+                    f"import bpy\nbpy.ops.wm.save_as_mainfile(filepath={scene!r}, copy=True)\n"],
+                   check=True, capture_output=True)
+    if isinstance(plan, str):
+        with open(plan) as f:
+            plan = json.load(f)
+    plan_path = os.path.join(work, name + ".json")
+    with open(plan_path, "w") as f:
+        json.dump(plan, f)
+    addon = fly(REPO, scene, plan_path, os.path.join(work, name + "_addon"), False)
+    core = fly(REPO, scene, plan_path, os.path.join(work, name + "_core"), True)
+    if addon is None or core is None:
+        print(f"CHECK {name}: a flight failed")
+        return None
+    height, depth, frames, (jump_a, step_a), (jump_c, step_c) = map_compare(addon, core)
+    end_a, end_c = addon["frames"][-1], core["frames"][-1]
+    line = (f"CHECK {name}: modes {addon['mode']}/{core['mode']}, {frames} frames on the map; core against add-on: "
+            f"height {height:.2%}, depth {depth:.3g} (log2); end height {end_a.get('height', 0):.4g}/"
+            f"{end_c.get('height', 0):.4g} drone scales, depth {end_a.get('depth', 0):.4g}/{end_c.get('depth', 0):.4g}; "
+            f"worst frame to frame, add-on/core: height {jump_a:.2%}/{jump_c:.2%}, depth {step_a:.3g}/{step_c:.3g}; "
+            f"rig against the core's pose: place {core['worst_place']:.1e}, turn {core['worst_turn']:.1e}; loops "
+            f"{len(loops(addon))}/{len(loops(core))}; ms a frame, ticks + frame step, median "
+            f"{addon['tick_ms']}/{core['tick_ms']}")
+    if baseline:
+        before = fly(os.path.abspath(baseline), scene, plan_path, os.path.join(work, name + "_baseline"), False)
+        same = before is not None and before["frames"] == addon["frames"]
+        line += f"; switch off against the baseline: {'the same' if same else 'DIFFERENT'}"
+    print(line, flush=True)
+    return {"addon": addon, "core": core}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("work")
@@ -101,6 +171,9 @@ def main():
     shutil.copyfile(SCENE, base)
     all_scenarios, start, starts = scenarios()
     results = {}
+    for name, (path, plan) in MAPS.items():
+        if name in args.only:
+            results[name] = fly_map(name, path, plan, work, args.baseline)
     for name, (_description, settings, sticks, duration, axes) in all_scenarios.items():
         if args.only and name not in args.only:
             continue

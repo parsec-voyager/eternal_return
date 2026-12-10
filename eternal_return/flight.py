@@ -266,9 +266,32 @@ def fly_core_frame(scene):
     now = time.perf_counter()
     dt = round(min(now - flown.frame_time, MAX_MODAL_INTERVAL), 9)
     flown.frame_time = now
-    flown.frame(flown.axes, dt, core_flight.Surroundings(flown.features, selected_obj if selected_obj_bool else None))
+    selected = selected_obj if selected_obj_bool else None
+    on_map = core_flight.is_map(selected)
+    flown.frame(flown.axes, dt, core_flight.Surroundings(flown.features, selected, anchored_map(selected)), on_map)
     flown.write(drone_obj, drone_camera)
+    # The maps' own moves, the host's, the drone's part of them relabeling the core's drone (rig_moved()), before the
+    # frame is drawn: no frame shows the drone past a loop the map hasn't made yet
+    flown.features.core_map_moves(on_map)
     flown.features.scale_lens_clip_objects()
+
+
+def move_drone(move):
+    """Move the drone by move (world units, a sequence): a map's jump under it (a recenter, a loop's move back), not
+    flight. Flown by the core, its drone relabeled by it (rig_moved())."""
+    if core_flight.current is not None:
+        rig_moved(1.0, move)
+        return
+    drone_obj.matrix_world = Matrix.Translation(mathutils.Vector(move)) @ drone_obj.matrix_world
+
+
+def rig_moved(s, offset):
+    """Flown by the core (core_flight.py), the host's world relabeled under the drone, every point p now s * p + offset
+    (a map's loop or recenter): the core's drone relabeled alike (CoreDrone.relabel()) and put on the rig at once, so
+    what the host reads next (the Drone object's scale, the camera) is the drone after it"""
+    flown = core_flight.current
+    flown.relabel(s, offset)
+    flown.write(drone_obj, drone_camera)
 
 
 def start_physics(context, report=None):
@@ -551,6 +574,21 @@ class FlightFeatures:
         readings = flown.readings(hud.shown_lines(scene))
         if readings is not None:
             hud.set_readings(readings)
+
+        # Last, with the camera where the core left it: the maps' builds round it (fly_tick()'s own last steps)
+        camera_matrix = get_camera_matrix()
+        self.refresh_fractals(camera_matrix.translation, camera_matrix)
+        self.settle_parts(camera_matrix)
+
+    def core_map_moves(self, on_map):
+        """Flown by the core, after each of its frames (fly_core_frame()): the maps' own moves, decided by the add-on's
+        own code as its flight decides them, the drone's part of each relabeling the core's drone (rig_moved()). With a
+        map whose world loops selected (on_map: the core's scene loop is off there), its loops once the drone's scale is
+        past the limits (scale(), by 1: fit_scale_range()'s way into them; the core's float64 flight is never held at
+        them, as Godot's host flies a map); then the recenters of endless, sphere and surface maps (recenter_endless())."""
+        if on_map:
+            self.scale(1.0, drone_camera, scale_camera=True, scale_lens_clip=True, bounded=False)
+        self.recenter_endless()
 
 
     def fit_scale_range(self):
@@ -1419,7 +1457,8 @@ class FlightFeatures:
             # overflowed, auto scale scaled the drone by inf, and its matrix went NaN.
             # A surface map's top is the mesh at its own size, likewise
             anchored = anchored_map(selected_obj) if selected_obj_bool else None
-            if anchored is not None and above_max and not below_min and anchored.at_top(selected_obj):
+            flown = core_flight.current is not None
+            if not flown and anchored is not None and above_max and not below_min and anchored.at_top(selected_obj):
                 grown = min(scale_factor, scaling_settings.DEFAULT_MAX_SCALE / max_drone)
                 self.apply_scale(grown, scale_origin, scale_camera, scale_lens_clip, bounded)
                 return scale_factor / grown
@@ -1455,6 +1494,12 @@ class FlightFeatures:
 
                 # Apply the scaling that was about to happen anyway, checked against the drone's new scale
                 return self.scale(scale_factor, scale_origin, scale_camera, scale_lens_clip, bounded, allow_loop=False)
+
+            if flown:
+                # Flown by the core (core_map_moves()), the host only loops: a float64 flight needs no limits of its
+                # own (the core's Drone keeps none on a map whose world loops, as Godot's host flies one), so neither a
+                # map's top (where the drone grows freely) nor one that can't loop now holds it
+                return 1.0
 
             requested_scale_factor = scale_factor
             if below_min:
@@ -1498,7 +1543,7 @@ class FlightFeatures:
                 return
             move = anchored.loop(selected_obj, loop_factor, get_camera_matrix().translation)
             if move is not None:
-                drone_obj.matrix_world = Matrix.Translation(-mathutils.Vector(move)) @ drone_obj.matrix_world
+                move_drone([-x for x in move])
             loop_origin = selected_obj.matrix_world.translation.copy()
             self.apply_scale(loop_factor, loop_origin, scale_camera=True, scale_lens_clip=True, bounded=False)
             odometer.relabel(bpy.context.scene, loop_factor)       # a sphere or surface map: loops_go_deeper()
@@ -1531,8 +1576,7 @@ class FlightFeatures:
 
     def move_drone_in(self, obj, offset):
         """Move the drone by offset along an endless map's anchored axes (see endless.along_axes()), in obj's units"""
-        move = obj.matrix_world.to_3x3() @ endless.along_axes(obj, offset)
-        drone_obj.matrix_world = Matrix.Translation(move) @ drone_obj.matrix_world
+        move_drone(obj.matrix_world.to_3x3() @ endless.along_axes(obj, offset))
 
     def endless_maps(self):
         """The endless maps to keep the drone near the origin of: the selected object if it's one, or with nothing
@@ -1564,7 +1608,7 @@ class FlightFeatures:
             move = anchored_map(obj).recenter_move(obj, get_camera_matrix().translation)
             if move is not None:
                 with self.jump():
-                    drone_obj.matrix_world = Matrix.Translation(-mathutils.Vector(move)) @ drone_obj.matrix_world
+                    move_drone([-x for x in move])
                 self.remeasure_selected_obj(rescale_reference=False)
 
     def sphere_maps(self):
@@ -1594,6 +1638,14 @@ class FlightFeatures:
                     fractal.settle(obj, camera_matrix)
 
     def apply_scale(self, scale_factor, scale_origin, scale_camera, scale_lens_clip, bounded):
+        if core_flight.current is not None:
+            # Flown by the core, the host's only scaling is a loop's (scale(), _loop_scale()): the drone with its camera
+            # and clip planes, unbounded, about the loop's origin, which the core's relabel does (rig_moved())
+            if scale_factor != 1.0:
+                pivot = (np.array(scale_origin, dtype=np.float64) if isinstance(scale_origin, mathutils.Vector) else
+                         np.array(get_camera_matrix().translation, dtype=np.float64) + self.get_pivot_vector(scale_origin))
+                rig_moved(scale_factor, pivot * (1.0 - scale_factor))
+            return
         scale_factor_vector = mathutils.Vector((scale_factor, scale_factor, scale_factor))
         self.scale_drone(scale_origin, scale_factor_vector)
 
@@ -1766,9 +1818,13 @@ class FlightFeatures:
     def surface_out_of_sight(self):
         """Whether the selected object (its surface, as auto scale measures it) is farther than the camera's clip end
         (world units: lens clip scaling keeps it so, see scale_lens_clip_objects())"""
-        if self._selected_obj_diff_vector is None:
+        diff_vector = self._selected_obj_diff_vector
+        if core_flight.current is not None:
+            # Flown by the core, measured now: the tick's measure is the add-on's own flight's (fly_tick())
+            diff_vector = self.get_selected_object_diff_vector(selected_obj)
+        if diff_vector is None:
             return False
-        return self._selected_obj_diff_vector.length > drone_camera.data.clip_end
+        return diff_vector.length > drone_camera.data.clip_end
 
     def get_lower_bound(self):
         """The shortest clip_start Bounded allows: default_clip_start, in the Drone_Camera's world scale. Worked out

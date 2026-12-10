@@ -1,8 +1,17 @@
 """Fly by the Core (flight_options.core_flight: experimental, off by default): the drone flown by the core's flight,
 the one Godot's host flies (the eternal_return_flight crate, the binding's Scene and Drone), in place of flight.py's own
-pose math and the physics' frame steps (physics.py). The first stage of TODO.md section 9's thin caller (its c): only
-scenes of plain objects; with a sphere, surface, endless, fractal or Mandelbrot map in the scene, a parented Drone, or
-Record on, the flight is the add-on's own, as before, and says so.
+pose math and the physics' frame steps (physics.py). TODO.md section 9's thin caller (its c): scenes of plain
+objects, and sphere, surface and endless maps (fractals among them); with an Earth of 3D tiles or a Mandelbrot floor in
+the scene, a parented Drone, or Record on, the flight is the add-on's own, as before, and says so.
+
+On a map, the map's own moves stay the host's, as Godot's host keeps its maps' worlds: the core's Scene is made as a
+surface map's (its scene loop off: the map's world loops, not the scene's), and after each of its frames the add-on's
+own code decides the map's loops (flight.FlightFeatures.scale(): the drone's scale against the limits, the map's
+loop() or endless.scale_anchor()) and recenters (recenter_endless()), the drone's part of each given to the core's drone
+as a relabel (Drone.rescale(): relabel()), as the core repo's shadow probe (tools/core_shadow_probe.py) proved them
+tick by tick. The core measures the map through the add-on (Surroundings): a sphere's or surface map's center and the
+nearest point of its surface (always its surface, as the add-on measures it), an endless fractal's nearest shape, and
+the map's crossing of a step for stop at surface.
 
 What the core does, a frame at a time (flight.fly_core_frame(): its fixed 0.01 s steps, the pose shown between the last
 two at the frame's time): the physics, the brake, the scale and zoom controls, the camera control, lens clip, auto
@@ -28,6 +37,7 @@ from mathutils import Matrix, Vector
 
 from . import endless
 from . import flight_settings
+from . import fractal
 from . import mandelbrot
 from . import physics
 from . import sphere
@@ -57,10 +67,10 @@ def wanted(scene):
 
 
 def unflyable(scene, drone_obj):
-    """Why the core can't fly this scene's flight yet (a sentence), or None if it can: plain objects only, so far. The
-    maps that build round the drone (sphere and surface maps, the Earth's among them, endless maps and fractals, a
-    Mandelbrot floor) have their own hooks in the flight (loops, recenters, the point below), which this stage leaves
-    the add-on's."""
+    """Why the core can't fly this scene's flight yet (a sentence), or None if it can. Two maps keep hooks in the
+    flight that this stage leaves the add-on's: an Earth of 3D tiles (its floor over the ground, which the drone glides
+    along: sphere.floor_move(), moving it every tick) and a Mandelbrot floor (its mapping follows the drone's loops
+    about the point below: mandelbrot.loop())."""
     if native() is None:
         return "the installed Eternal Return core has no flight for Blender yet (0.22.0 or later)"
     if drone_obj.parent is not None:
@@ -70,11 +80,16 @@ def unflyable(scene, drone_obj):
     if mandelbrot.floor_object(scene) is not None:
         return "the scene has a Mandelbrot floor"
     for obj in scene.objects:
-        if sphere.is_sphere(obj) or surface.is_surface(obj):
-            return f"{obj.name} is a sphere or surface map"
-        if endless.is_endless(obj):
-            return f"{obj.name} is an endless map"
+        if sphere.is_sphere(obj) and sphere.setting(obj, "tiles"):
+            return f"{obj.name} is an Earth of 3D tiles"
     return None
+
+
+def is_map(selected):
+    """Whether the selection is a map whose world loops (a sphere, surface or endless map, fractals among them): the
+    core's Scene for it is a surface map's, its scene loop off, and the map's loops are the host's"""
+    return isinstance(selected, bpy.types.Object) and (sphere.is_sphere(selected) or surface.is_surface(selected)
+                                                      or endless.is_endless(selected))
 
 
 def stop():
@@ -107,11 +122,15 @@ class Surroundings:
     """The selection as the add-on measures it, for the core's steps (its Surroundings): the selected object's origin,
     the nearest point of its mesh (flight.get_closest_point_on_mesh(), as auto scale's, tidal lock's and gravity's Mesh
     settings measure), its turn, and which object it is (its session id: a new selection starts auto scale over).
-    Nothing while nothing is selected."""
+    Nothing while nothing is selected. A map measures itself (flight.get_selected_object_diff_vector()): a sphere or
+    surface map (anchored: its module, sphere or surface) its center, the pivot zoom and orbit go about, and the nearest
+    point of its surface, which it's always measured to; an endless fractal, which has no mesh of its own, the nearest
+    point of the shapes it draws round the drone."""
 
-    def __init__(self, features, selected):
+    def __init__(self, features, selected, anchored=None):
         self.features = features
         self.selected = selected
+        self.anchored = anchored
 
     def measure(self, p):
         selected = self.selected
@@ -121,10 +140,35 @@ class Surroundings:
             # A point selected in an object's place (the add-on's measures take one too): its own nearest point
             return (tuple(selected), tuple(selected), False, (1.0, 0.0, 0.0, 0.0), 0)
         world = selected.matrix_world
+        anchored = self.anchored
+        if anchored is not None:
+            # In float64 from the drone: a sphere's center can be millions of drone sizes away
+            camera = np.array(p, dtype=np.float64)
+            nearest = camera + np.array(anchored.surface_vector(selected, Vector(p)), dtype=np.float64)
+            center = camera + np.array(anchored.center_vector(selected, camera), dtype=np.float64)
+            if not np.all(np.isfinite(center)):
+                # Past float64's range (a map 2^1024 units deep): the point straight below, as flight.get_pivot_vector()
+                center = nearest
+            return (tuple(center.tolist()), tuple(nearest.tolist()), True, tuple(world.to_quaternion()),
+                    selected.session_uid)
         nearest = None
-        if selected.type == 'MESH':
+        if fractal.is_fractal(selected):
+            nearest = tuple(fractal.closest_point(selected, Vector(p)))
+        elif selected.type == 'MESH':
             nearest = tuple(self.features.get_closest_point_on_mesh(selected, Vector(p)))
         return (tuple(world.translation), nearest, False, tuple(world.to_quaternion()), selected.session_uid)
+
+    def crossing(self, a, b):
+        """Stop at surface's crossing of a step from a to b by a map's surface, as flight.get_surface_crossing() has it
+        (the signed distances of its ends, or None): a sphere's or surface map's always, an endless fractal's with auto
+        scale's Mesh setting. None for other objects, as before (a plain mesh's crossing isn't given the core yet)."""
+        selected = self.selected
+        if self.anchored is not None:
+            return self.anchored.crossing(selected, np.array(a, dtype=np.float64), np.array(b, dtype=np.float64))
+        if (isinstance(selected, bpy.types.Object) and fractal.is_fractal(selected)
+                and bpy.context.scene.control_settings.auto_scale_mesh):
+            return fractal.crossing(selected, Vector(a), Vector(b))
+        return None
 
 
 class CoreDrone:
@@ -173,7 +217,9 @@ class CoreDrone:
         # changed, and with it its config), and how many frames since they were last looked at (flight())
         self.stale = True
         self.unchecked = 0
-        self.flight()
+        # Whether the flight was made for a map whose world loops (is_map(): the selection's, at the frames)
+        self.surface = False
+        self.flight(False)
         if self.scene is None:
             return
 
@@ -192,23 +238,24 @@ class CoreDrone:
         self.camera_matrix = camera_matrix.copy()
         self.shown = None
 
-    def flight(self):
+    def flight(self, surface):
         """The core's Scene for the scene's settings as they are now, made again when they've changed (Keep Drone at
-        Origin's offset among them: a wrap's pivot is in the scene's first coordinates). Looked at when they're stale (a
-        new selection's config), else every SETTINGS_EVERY frames, for the panel's changes. A change the core can't fly
-        (a setting out of its range) keeps the last Scene, and says why (error)."""
+        Origin's offset among them: a wrap's pivot is in the scene's first coordinates), and with surface, a map whose
+        world loops selected (is_map()): a surface map's flight, the scene's loop off. Looked at when they're stale (a
+        new selection's config) or surface changed, else every SETTINGS_EVERY frames, for the panel's changes. A change
+        the core can't fly (a setting out of its range) keeps the last Scene, and says why (error)."""
         self.unchecked += 1
-        if not self.stale and self.unchecked < SETTINGS_EVERY:
+        if not self.stale and self.unchecked < SETTINGS_EVERY and surface == self.surface:
             return self.scene
-        self.stale, self.unchecked = False, 0
+        self.stale, self.unchecked, self.surface = False, 0, surface
         scene = bpy.context.scene
         settings = json.dumps(flight_settings.scene_settings())
         offset = tuple(scene.drone_rig.world_offset)
-        key = (settings, offset)
+        key = (settings, offset, surface)
         if key == self.key:
             return self.scene
         self.key = key
-        made = self.native.Scene(settings, self.rig, json.dumps({"world_offset": list(offset)}), False)
+        made = self.native.Scene(settings, self.rig, json.dumps({"world_offset": list(offset)}), surface)
         if made.error is not None:
             self.error = made.error
             return self.scene
@@ -216,18 +263,29 @@ class CoreDrone:
         self.scene = made
         return made
 
-    def frame(self, axes, dt, surroundings):
-        """A frame of dt seconds flown by the controller's raw axes, the selection measured through surroundings"""
-        scene = self.flight()
+    def frame(self, axes, dt, surroundings, surface):
+        """A frame of dt seconds flown by the controller's raw axes, the selection measured through surroundings; with
+        surface, a map whose world loops selected (flight())"""
+        scene = self.flight(surface)
         self.drone.frame(scene, [float(a) for a in axes], {}, dt, surroundings)
         self.shown = json.loads(self.drone.state())
+
+    def relabel(self, s, offset):
+        """The host's world relabeled under the drone (a map's loop or recenter, Keep Drone at Origin): every point p
+        is now s * p + offset, the core's drone with it (Drone.rescale(): its pose, the pose it shows, its clip planes
+        and what its features keep, auto scale's reference and the readouts' meters among them), and the camera's
+        matrix, which the host's next moves read (flight.get_camera_matrix()) before write() puts the drone on the rig"""
+        self.drone.rescale(float(s), tuple(float(x) for x in offset))
+        self.shown = json.loads(self.drone.state())
+        matrix = np.array(self.camera_matrix, dtype=np.float64)
+        matrix[:3, :3] *= s
+        matrix[:3, 3] = s * matrix[:3, 3] + np.array(offset, dtype=np.float64)
+        self.camera_matrix = Matrix(matrix.tolist())
 
     def world_moved(self, shift):
         """Keep Drone at Origin moved the world by -shift (and the Drone object with it): the core's drone relabeled
         alike, and the camera's matrix"""
-        self.drone.rescale(1.0, tuple(-x for x in shift))
-        self.shown = json.loads(self.drone.state())
-        self.camera_matrix.translation -= Vector(shift)
+        self.relabel(1.0, tuple(-x for x in shift))
         self.stale = True
 
     def write(self, drone_obj, drone_camera):

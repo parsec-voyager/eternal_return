@@ -68,6 +68,19 @@ def frame(t, frame_count, m, scene):
         "selected": m.selected_obj.name if m.selected_obj_bool and hasattr(m.selected_obj, "name") else "",
         "readouts": dict(m.hud.lines),
     }
+    # On a map whose world loops (relabeled by its loops and recenters, so places don't compare): the drone's height
+    # over the selected map in drone scales, and its depth (log2 of its true scale: the loops' relabels, odometer.py,
+    # and its scale), both the same through a loop or recenter that doesn't jump the view
+    selected = m.selected_obj if m.selected_obj_bool else None
+    anchored = m.anchored_map(selected) if selected is not None else None
+    height = None
+    if anchored is not None:
+        height = Vector(anchored.surface_vector(selected, matrix.translation)).length
+    elif isinstance(selected, bpy.types.Object) and m.fractal.is_fractal(selected):
+        height = (m.fractal.closest_point(selected, matrix.translation) - matrix.translation).length
+    if height is not None:
+        entry["height"] = height / entry["scale"]
+        entry["depth"] = float(scene.get(m.odometer.UNIT_KEY, 0.0)) + math.log2(entry["scale"])
     flown = STATE["core_flight"].current if STATE["core_flight"] is not None else None
     LOG["mode"] = "core" if flown is not None else "addon"
     if flown is not None:
