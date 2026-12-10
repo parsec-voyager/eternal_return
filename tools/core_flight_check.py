@@ -4,7 +4,8 @@ lock, on the features scene's cube) flown through this repo's flight harness twi
 core (tools/probes/core_flight.py turns it on), and compared frame by frame: the camera's place (world units, and as a
 share of its distance from the target), the drone's scale and the clip planes. They don't match to the bit: the
 add-on's physics steps a frame at a time (1/60 s), the core's a tick at a time (0.01 s). Flown by the core, the probe
-also checks the rig Blender draws shows the core's pose.
+also checks the rig Blender draws shows the core's pose. Some are flown again with Camera Tilt changed mid-flight
+(TILTED: tools/probes/tilt_change.py), the core's flight to follow it as the add-on's does.
 
 With --baseline <repo>, the add-on's flight is also flown by another checkout's add-on (the commit before, say) and
 compared to this one's with the switch off: they must match exactly.
@@ -67,6 +68,11 @@ MAPS = {
     # floor hook) never comes into it; measured to the sphere at the valley level it starts with (tiles_base)
     "google_earth_dive": (f"{TESTS}/sphere/earth/google_earth.blend", dict(SPHERE, duration=8.0)),
 }
+# Recorded scenarios flown again with Camera Tilt changed from 90 to 60 degrees halfway (tools/probes/tilt_change.py),
+# name: (the scenario, its duration). Orbiting about the drone's axes (the camera's), the yaw stick turns the drone
+# about the camera's Z, which the tilt turns: a flight by the core that kept the camera's old turn on the drone orbits
+# off the add-on's, and looks the old way.
+TILTED = {"orbit_yaw_tilted": ("orbit_yaw", 1.0)}
 
 
 def scenarios():
@@ -78,13 +84,16 @@ def scenarios():
     return module.SCENARIOS, module.START, module.STARTS
 
 
-def fly(repo, scene, plan, out, core):
-    """One flight through repo's harness and add-on; the probe's log, or None (with the output's tail printed)"""
+def fly(repo, scene, plan, out, core, probes=()):
+    """One flight through repo's harness and add-on, with more probes (tools/probes/) after the core_flight one; the
+    probe's log, or None (with the output's tail printed)"""
     # (a key that isn't one: headless, no tile streams, but an Earth of 3D tiles never asks Google with the real one)
     env = dict(os.environ, CORE_FLIGHT="1" if core else "0", GOOGLE_MAPS_API_KEY="no-key-in-tests")
-    probe = os.path.join(REPO, "tools", "probes", "core_flight.py")
+    probe_args = []
+    for name in ("core_flight",) + tuple(probes):
+        probe_args += ["--probe", os.path.join(REPO, "tools", "probes", name + ".py")]
     run = subprocess.run([BLENDER, "-b", scene, "--python", os.path.join(repo, "tools", "flight_sim.py"), "--", plan,
-                          "--out", out, "--every", "100000", "--timing", "--addon", "working", "--probe", probe],
+                          "--out", out, "--every", "100000", "--timing", "--addon", "working"] + probe_args,
                          env=env, capture_output=True, text=True)
     path = os.path.join(out, "core_flight.json")
     if run.returncode != 0 or not os.path.exists(path) or "Traceback" in run.stdout + run.stderr:
@@ -93,6 +102,7 @@ def fly(repo, scene, plan, out, core):
     with open(path) as f:
         log = json.load(f)
     log["events"] = [line[6:] for line in run.stdout.splitlines() if line.startswith("EVENT")]
+    log["tilt"] = next((line[5:] for line in run.stdout.splitlines() if line.startswith("TILT")), None)
     timing = [line.split() for line in run.stdout.splitlines() if line.startswith("TIMING")]
     # The main thread's ms a frame: its ticks' (the add-on's features), and its frame step's (the add-on's physics, or
     # the core's frame), medians
@@ -222,7 +232,10 @@ def main():
     for name, (path, plan) in MAPS.items():
         if name in args.only:
             results[name] = fly_map(name, path, plan, work, args.baseline)
-    for name, (_description, settings, sticks, duration, axes) in all_scenarios.items():
+    runs = [(name, scenario, ()) for name, scenario in all_scenarios.items()]
+    runs += [(name, all_scenarios[base][:3] + (duration,) + all_scenarios[base][4:], ("tilt_change",))
+             for name, (base, duration) in TILTED.items()]
+    for name, (_description, settings, sticks, duration, axes), probes in runs:
         if args.only and name not in args.only:
             continue
         scene = base
@@ -236,8 +249,8 @@ def main():
         with open(plan, "w") as f:
             json.dump({"start": starts.get(name, start), "settings": settings, "duration": duration,
                        "sticks": sticks}, f)
-        addon = fly(REPO, scene, plan, os.path.join(work, name + "_addon"), False)
-        core = fly(REPO, scene, plan, os.path.join(work, name + "_core"), True)
+        addon = fly(REPO, scene, plan, os.path.join(work, name + "_addon"), False, probes)
+        core = fly(REPO, scene, plan, os.path.join(work, name + "_core"), True, probes)
         if addon is None or core is None:
             print(f"CHECK {name}: a flight failed")
             continue
@@ -251,8 +264,11 @@ def main():
                 f"({step_share:.2%}), scale {step_scale:.2%}, clip {step_clip:.2%}; rig against the core's pose: "
                 f"place {core['worst_place']:.1e}, turn {core['worst_turn']:.1e}; loops at frames {loops(addon)}/"
                 f"{loops(core)}; ms a frame, ticks + frame step, median {addon['tick_ms']}/{core['tick_ms']}")
+        if core["tilt"] is not None:
+            line += f"; tilt, add-on/core: {addon['tilt']} / {core['tilt']}"
         if args.baseline:
-            before = fly(os.path.abspath(args.baseline), scene, plan, os.path.join(work, name + "_baseline"), False)
+            before = fly(os.path.abspath(args.baseline), scene, plan, os.path.join(work, name + "_baseline"), False,
+                         probes)
             same = before is not None and before["frames"] == addon["frames"]
             line += f"; switch off against the baseline: {'the same' if same else 'DIFFERENT'}"
         print(line)

@@ -237,8 +237,9 @@ class Surroundings:
 class CoreDrone:
     """The core's drone flying the add-on's (current): its Scene, made from the scene's settings as the exporters write
     them (flight_settings.py) and made again whenever they change (a click's scaling config, the panel), its Drone,
-    and how the rig carries the drone (the camera's turn and place on the drone). features is the Fly operator (its
-    measures of the selection), now the flight's clock (perf_counter()) as the drone is made."""
+    and how the rig carries the drone (the camera's turn and place on the drone, the turn following Camera Tilt).
+    features is the Fly operator (its measures of the selection), now the flight's clock (perf_counter()) as the drone
+    is made."""
 
     def __init__(self, module, features, drone_obj, drone_camera, camera_matrix, now):
         self.native = module
@@ -263,17 +264,19 @@ class CoreDrone:
         camera = camera_matrix.translation
 
         # The camera on the drone: its turn (the triangle's own and the camera's on it; Camera Tilt) and its place on
-        # the triangle (drone meters, the drone's axes: none on a rig Add Drone built), measured once, at the start
+        # the triangle (drone meters, the drone's axes: none on a rig Add Drone built), measured once, at the start,
+        # with the Camera Tilt it was measured at: a change of the tilt turns it from there (tilted())
         view = camera_matrix.to_3x3().normalized().to_quaternion()
         self.on_drone = quaternion_multiply(conjugate(turn), tuple(view))
         self.offset = physics.rotation_matrix(turn).T @ np.array(camera - triangle, dtype=np.float64) / s
+        self.tilt = scene.drone_physics.camera_tilt
+        self.measured = (self.on_drone, self.tilt)
 
         # The rig the core's Scene is made with, as the exporters write it, but the camera's turns as measured here
-        # (the exporter's assume the triangle at rest on the Drone object)
-        rig = flight_settings.rig(Matrix.Identity(4))
-        rig["camera"] = list(self.on_drone)
-        rig["camera_rotation"] = list(view)
-        self.rig = json.dumps(rig)
+        # (the exporter's assume the triangle at rest on the Drone object), its turn on the drone following the tilt
+        self.rig = flight_settings.rig(Matrix.Identity(4))
+        self.rig["camera"] = list(self.on_drone)
+        self.rig["camera_rotation"] = list(view)
         self.key = None
         self.scene = None
         self.error = None
@@ -307,12 +310,21 @@ class CoreDrone:
         Origin's offset among them: a wrap's pivot is in the scene's first coordinates), and with surface, a map whose
         world loops selected (is_map()): a surface map's flight, the scene's loop off. Looked at when they're stale (a
         new selection's config) or surface changed, else every SETTINGS_EVERY frames, for the panel's changes. A change
-        the core can't fly (a setting out of its range) keeps the last Scene, and says why (error)."""
+        the core can't fly (a setting out of its range) keeps the last Scene, and says why (error).
+
+        Camera Tilt is looked at every frame (a float read): the rig's tilt driver turns the camera Blender draws at
+        the frame's evaluation, and the add-on's own flight reads it from there (flight.get_camera_matrix()), so the
+        core's camera on the drone (the Scene's rig, on_drone) turns the same frame, not up to SETTINGS_EVERY later."""
         self.unchecked += 1
-        if not self.stale and self.unchecked < SETTINGS_EVERY and surface == self.surface:
+        scene = bpy.context.scene
+        tilt = scene.drone_physics.camera_tilt
+        if not self.stale and self.unchecked < SETTINGS_EVERY and surface == self.surface and tilt == self.tilt:
             return self.scene
         self.stale, self.unchecked, self.surface = False, 0, surface
-        scene = bpy.context.scene
+        if tilt != self.tilt:
+            # (The tilt is in the settings too, so the key below changes with it: the Scene is made with this rig)
+            self.tilt, self.on_drone = tilt, self.tilted(tilt)
+            self.rig["camera"] = list(self.on_drone)
         settings = flight_settings.scene_settings()
         if not surface:
             # (Blender draws the drone in float32, its clip planes no nearer than 1e-6: the add-on's limits kept)
@@ -323,13 +335,23 @@ class CoreDrone:
         if key == self.key:
             return self.scene
         self.key = key
-        made = self.native.Scene(settings, self.rig, json.dumps({"world_offset": list(offset)}), surface)
+        made = self.native.Scene(settings, json.dumps(self.rig), json.dumps({"world_offset": list(offset)}), surface)
         if made.error is not None:
             self.error = made.error
             return self.scene
         self.error = None
         self.scene = made
         return made
+
+    def tilted(self, tilt):
+        """The camera's turn on the drone at Camera Tilt tilt (radians), from the one measured at the start: the rig's
+        tilt driver (rig.drive_camera_tilt()) sets the camera's X rotation to 90 degrees and the tilt, the first of its
+        XYZ Euler's turns (before Y's, Z's and any delta rotation's), so a change of the tilt turns the camera about
+        its own X by as much. Only its turn: its place on the triangle stays, and with it the core's pose (the camera's
+        place and the drone's turn), as the add-on's own flight keeps the drone flying on while the camera tilts."""
+        on_drone, measured_at = self.measured
+        half = 0.5 * (tilt - measured_at)
+        return quaternion_multiply(on_drone, (math.cos(half), math.sin(half), 0.0, 0.0))
 
     def frame(self, axes, dt, surroundings, surface):
         """A frame of dt seconds flown by the controller's raw axes, the selection measured through surroundings; with
