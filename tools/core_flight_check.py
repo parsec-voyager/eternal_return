@@ -70,10 +70,14 @@ MAPS = {
     "google_earth_dive": (f"{TESTS}/sphere/earth/google_earth.blend", dict(SPHERE, duration=8.0)),
 }
 # Recorded scenarios flown again with Camera Tilt changed from 90 to 60 degrees halfway (tools/probes/tilt_change.py),
-# name: (the scenario, its duration). Orbiting about the drone's axes (the camera's), the yaw stick turns the drone
-# about the camera's Z, which the tilt turns: a flight by the core that kept the camera's old turn on the drone orbits
-# off the add-on's, and looks the old way.
-TILTED = {"orbit_yaw_tilted": ("orbit_yaw", 1.0)}
+# name: (the scenario, its duration, its sticks in place of its own or None, more probes). Orbiting about the drone's
+# axes (the camera's), the yaw stick turns the drone about the camera's Z, which the tilt turns: a flight by the core
+# that kept the camera's old turn on the drone orbits off the add-on's, and looks the old way. At rest (no sticks but
+# the click, zero gravity: tools/probes/zero_gravity.py), nothing of the drone's pose changes, and the core's write()
+# skips such frames: the camera must turn all the same.
+CLICK = [{"t": 0.0, "click": 0.0}, {"t": 0.02, "click": 1.0}]
+TILTED = {"orbit_yaw_tilted": ("orbit_yaw", 1.0, None, ()),
+          "rest_tilted": ("orbit_yaw", 1.5, CLICK, ("zero_gravity",))}
 
 # Recorded scenarios flown again longer with other settings, name: (the scenario, its settings in place of its own, its
 # duration). The scale control held down for 20 s, the scene not looping: Blender draws the drone in float32, so both
@@ -240,8 +244,9 @@ def main():
         if name in args.only:
             results[name] = fly_map(name, path, plan, work, args.baseline)
     runs = [(name, scenario, ()) for name, scenario in all_scenarios.items()]
-    runs += [(name, all_scenarios[base][:3] + (duration,) + all_scenarios[base][4:], ("tilt_change",))
-             for name, (base, duration) in TILTED.items()]
+    runs += [(name, all_scenarios[base][:2] + (sticks or all_scenarios[base][2], duration) + all_scenarios[base][4:],
+              tuple(probes) + ("tilt_change",))
+             for name, (base, duration, sticks, probes) in TILTED.items()]
     runs += [(name, all_scenarios[base][:1] + (settings, all_scenarios[base][2], duration) + all_scenarios[base][4:], ())
              for name, (base, settings, duration) in LONGER.items()]
     for name, (_description, settings, sticks, duration, axes), probes in runs:

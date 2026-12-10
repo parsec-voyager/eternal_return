@@ -388,7 +388,10 @@ class CoreDrone:
         position, turn, frame = floats("position"), floats("orientation"), floats("frame")
         s, camera_scale = float(state["scale"]), float(state["camera_scale"])
         clip, velocity = floats("clip"), floats("velocity")
-        written = (position, turn, frame, s, camera_scale, clip, velocity)
+        # (The camera's turn on the drone too: a Camera Tilt change at rest moves nothing of the drone's, but the
+        # camera's matrix below, what flight.get_camera_matrix() gives, must turn with it. Left out, it kept the old
+        # tilt for good: 0.52 rad off every frame after a 90 -> 60 degree change, the drone hovering at zero gravity.)
+        written = (position, turn, frame, s, camera_scale, clip, velocity, self.on_drone)
         if written == self.written:
             return
         self.written = written
