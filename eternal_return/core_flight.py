@@ -20,7 +20,8 @@ or not (held_limits(), the Scene's hold_limits): Blender draws the drone in floa
 
 What the core does, a frame at a time (flight.fly_core_frame(): its fixed 0.01 s steps, the pose shown between the last
 two at the frame's time): the physics, the brake, the scale and zoom controls, the camera control, lens clip, auto
-scale, stop at surface, tidal lock, gravity, orbit, wrap, loop, and the HUD's readouts. What stays the add-on's, a tick
+scale, stop at surface, tidal lock, gravity, orbit, wrap, loop, and the HUD's readouts (shown in the add-on's meters,
+an Earth's or those earlier flights' loops left the scene in: CoreDrone.readings()). What stays the add-on's, a tick
 at a time (flight.FlightFeatures.core_tick()): reading the controller, the click and Select Nearest, the selection and
 its scaling configs (which change the scene's settings: the core's Scene is made again from them), the HUD's gimbals,
 horizon and velocity marker, Keep Drone at Origin (the pose is float64, but Blender draws in float32, so the world is
@@ -280,6 +281,10 @@ class CoreDrone:
         self.key = None
         self.scene = None
         self.error = None
+        # The meters a unit is to the core, as log2s (readings()): its Scene's unit scale's, and how much the relabels
+        # given its drone (relabel(): the host's loops) have made a unit fewer meters since the flight's start
+        self.unit_log2 = 0.0
+        self.relabeled = 0.0
         # Whether the settings may have changed since the core's flight was made from them (stale: the tick's selection
         # changed, and with it its config), and how many frames since they were last looked at (flight())
         self.stale = True
@@ -342,6 +347,8 @@ class CoreDrone:
             return self.scene
         self.error = None
         self.scene = made
+        unit = scene.unit_settings.scale_length
+        self.unit_log2 = math.log2(unit) if unit > 0.0 else 0.0
         return made
 
     def tilted(self, tilt):
@@ -367,6 +374,8 @@ class CoreDrone:
         and what its features keep, auto scale's reference and the readouts' meters among them), and the camera's
         matrix, which the host's next moves read (flight.get_camera_matrix()) before write() puts the drone on the rig"""
         self.drone.rescale(float(s), tuple(float(x) for x in offset))
+        # (As the core's features count it, every relabel: a unit is now s times fewer meters)
+        self.relabeled -= math.log2(s)
         self.shown = json.loads(self.drone.state())
         matrix = np.array(self.camera_matrix, dtype=np.float64)
         matrix[:3, :3] *= s
@@ -421,14 +430,23 @@ class CoreDrone:
         camera[:3, 3] = position
         self.camera_matrix = Matrix(camera.tolist())
 
-    def readings(self, shown_lines):
+    def readings(self, shown_lines, unit_log2):
         """The HUD's readouts the core measured, as hud.set_readings() takes them (those shown, by name), or None
-        before its first measure: Scale is the camera's, the camera control's size and all, as the add-on's"""
+        before its first measure: Scale is the camera's, the camera control's size and all, as the add-on's.
+
+        In the add-on's meters (unit_log2: log2 of the meters a Blender unit is now, flight.FlightFeatures.
+        get_unit_log2()): the core measures in its own, the Scene's unit scale (the scene's Unit Scale) and the
+        relabels this flight gave its drone (relabeled), which know nothing of the meters earlier flights' loops left
+        the scene in (odometer.UNIT_KEY) nor of an Earth's own (sphere.meters_log2()). On a sphere map dived 2^20 deep
+        before the flight, it read Altitude 25.3 m and Scale 0.178x where the add-on reads 24.2 um and 1.69e-7x. Altitude,
+        Speed and Scale are each a length's log10 in the unit's meters, so the difference of the two units makes them
+        the add-on's; Scale Speed, a change of the scale, is the same in any."""
         readings = self.shown.get("readings") if self.shown else None
         if not readings:
             return None
-        number = lambda key: None if readings.get(key) is None else float(readings[key])
+        shift = (unit_log2 - self.unit_log2 - self.relabeled) * math.log10(2.0)
+        number = lambda key: None if readings.get(key) is None else float(readings[key]) + shift
         values = {"Altitude": (number("altitude"), -1 if readings.get("below") else 1), "Speed": number("speed"),
-                  "Scale": float(readings["scale"]) + math.log10(float(self.shown["camera_scale"])),
+                  "Scale": number("scale") + math.log10(float(self.shown["camera_scale"])),
                   "Scale Speed": float(readings["scale_speed"])}
         return {name: values[name] for name in shown_lines if name in values}

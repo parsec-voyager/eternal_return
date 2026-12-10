@@ -578,7 +578,7 @@ class FlightFeatures:
 
         self.horizon_ui()
         velocity.set_shown(scene.control_settings.velocity)
-        readings = flown.readings(hud.shown_lines(scene))
+        readings = flown.readings(hud.shown_lines(scene), self.get_unit_log2())
         if readings is not None:
             hud.set_readings(readings)
 
