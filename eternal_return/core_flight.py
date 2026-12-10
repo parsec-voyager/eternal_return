@@ -28,7 +28,9 @@ an Earth's or those earlier flights' loops left the scene in: CoreDrone.readings
 at a time (flight.FlightFeatures.core_tick()): reading the controller, the click and Select Nearest, the selection and
 its scaling configs (which change the scene's settings: the core's Scene is made again from them), the HUD's gimbals,
 horizon and velocity marker, Keep Drone at Origin (the pose is float64, but Blender draws in float32, so the world is
-still moved round a drone kept near the origin), Record Camera and the sound.
+still moved round a drone kept near the origin), Record Camera and the sound. The panel's Reset Scale and Reset
+Locations, pressed mid-flight, move the core's drone with the rig (CoreDrone.rescaled(), and flight.move_world_origin()
+for any move of the world), or its next frame would put it back.
 
 The core's pose (its camera's place, the drone's turn, the physics' frame's turn and the drone's scale: world units, a
 drone meter) goes onto the rig as the add-on's own flight lays it out: the Drone object at the drone's place, turned as
@@ -411,6 +413,19 @@ class CoreDrone:
         matrix[:3, :3] *= s
         matrix[:3, 3] = s * matrix[:3, 3] + np.array(offset, dtype=np.float64)
         self.camera_matrix = Matrix(matrix.tolist())
+
+    def rescaled(self, drone_obj, drone_camera):
+        """The host scaled the drone about its camera on the rig, not a relabel of the world (Reset Scale pressed
+        mid-flight: the Drone object to a scale of 1, the camera's own size and clip planes as it leaves them): the
+        core's drone followed to it, its place, turns, velocity and clip start's rest as they were, and put on the rig.
+        Else the core's next frame put its old scale back."""
+        state = dict(self.shown)
+        state["scale"] = exact(max(drone_obj.matrix_world.to_scale()))
+        state["camera_scale"] = exact(drone_camera.scale.z)
+        state["clip"] = exact((drone_camera.data.clip_start, drone_camera.data.clip_end))
+        self.drone.follow(json.dumps(state))
+        self.shown = json.loads(self.drone.state())
+        self.write(drone_obj, drone_camera)
 
     def world_moved(self, shift):
         """Keep Drone at Origin moved the world by -shift (and the Drone object with it): the core's drone relabeled

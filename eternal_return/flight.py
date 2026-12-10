@@ -233,6 +233,13 @@ def move_world_origin(scene, location):
         if obj and not obj.parent:
             obj.location = [loc - s for loc, s in zip(obj.location, shift)]
 
+    # Flown by the core, its drone moved with the world (a relabel), whoever moved it: Keep Drone at Origin, or Reset
+    # Locations pressed mid-flight, which the core's next frame otherwise undid, putting its drone back on the rig
+    flown = core_flight.current
+    if flown is not None and any(shift):
+        flown.world_moved(shift)
+        flown.write(drone_obj, drone_camera)
+
 @background.foreground
 def fly_frame(scene):
     """Fly the drone into the new frame, before it's evaluated: one step of the core's physics (physics.py), recorded
@@ -565,12 +572,8 @@ class FlightFeatures:
         record_camera = scene.flight_options.record_camera
         record_obj = scene.objects.get(scene.flight_options.record_obj)
         current_frame = scene.frame_current
-        offset = tuple(scene.drone_rig.world_offset)
+        # (its move of the world relabels the core's drone: move_world_origin())
         self.keep_drone_at_origin(record_camera, record_obj, current_frame)
-        shift = [new - old for new, old in zip(scene.drone_rig.world_offset, offset)]
-        if any(shift):
-            flown.world_moved(shift)
-            flown.write(drone_obj, drone_camera)
         self.record_camera(record_camera, record_obj, current_frame)
 
         # The Earth's valley level around the drone, which auto scale measures its height over (the core, through
@@ -2186,6 +2189,10 @@ class ER_OT_ResetScale(FlightFeatures, bpy.types.Operator):
                 if scale_lens_clip:
                     drone_camera.data.clip_start *= inverse_scale.z
                     drone_camera.data.clip_end *= inverse_scale.z
+
+                # Flown by the core, its drone scaled alike, or its next frame put the old scale back on the rig
+                if core_flight.current is not None:
+                    core_flight.current.rescaled(drone_obj, drone_camera)
 
                 self.scale_lens_clip_objects()
 
