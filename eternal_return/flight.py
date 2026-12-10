@@ -6,6 +6,7 @@ import bpy
 import sdl2
 from . import scaling_settings
 from . import background
+from . import core_flight
 from . import endless
 from . import fractal
 from . import gravity
@@ -174,7 +175,12 @@ def get_camera_matrix():
     rather than from the matrix_world last set, which they were rounded from. It then agrees with the depsgraph to a
     few float32 steps of the camera's position, as close as the depsgraph's own rounding (from matrix_world, it was up
     to 32 steps off). The matrices are compared exactly: mathutils takes matrices within 1e-7 of each other for equal,
-    and at a small scale that's a real move."""
+    and at a small scale that's a real move.
+
+    Flown by the core (core_flight.py), the camera's matrix is the core's pose: the rig is written from it every frame,
+    the triangle's vertices too, which the depsgraph's camera only follows once it evaluates them."""
+    if core_flight.current is not None:
+        return core_flight.current.camera_matrix.copy()
     depsgraph = bpy.context.view_layer.depsgraph
     drone_eval, camera_eval = drone_obj.evaluated_get(depsgraph), drone_camera.evaluated_get(depsgraph)
     drone_matrix = np.array(drone_obj.matrix_basis if drone_obj.parent is None else drone_obj.matrix_world, dtype=np.float64)
@@ -231,11 +237,38 @@ def move_world_origin(scene, location):
 def fly_frame(scene):
     """Fly the drone into the new frame, before it's evaluated: one step of the core's physics (physics.py), recorded
     with Record on. Orbit turns the drone itself, so its sticks don't turn it as well. With auto scale the step's move
-    is held short of what it measured to at the last tick (approach_way; physics.approach_share())."""
+    is held short of what it measured to at the last tick (approach_way; physics.approach_share()). Flown by the core
+    (core_flight.py), the core's frame instead (fly_core_frame())."""
+    if core_flight.current is not None:
+        fly_core_frame(scene)
+        return
     orbiting = dict_controls.get("orbit", 0.0) > 0.0 and selected_obj_bool
     if drone_obj:
         commands = {key: 0.0 if orbiting and key != "throttle" else dict_controls.get(key, 0.0) for key in STICKS}
         physics.step_frame(scene, drone_obj, commands, gravity.pull(), hud.recorded(), approach_way)
+
+
+def fly_core_frame(scene):
+    """Fly the core's drone (core_flight.current) into the new frame, before it's evaluated: the time since the last
+    frame, by the controller's raw axes as the last tick read them, the selection measured as the add-on measures it,
+    and its pose put on the rig as the core shows it at the frame's time (between its 0.01 s steps). A frame at a time,
+    not a tick at a time: the 0.01 s ticks and the 1/60 s frames beat, and the pose a tick wrote moved the drone 10 or
+    20 ms of flight a frame, unevenly (a flight's moves from frame to frame were half or twice the one before; the
+    add-on's own physics steps a frame at a time, evenly). Once a frame: Blender runs the frame change handlers again
+    for a frame it renders.
+
+    The time to the nanosecond: a frame a step long in float noise (0.01 less 2e-18, from subtracting perf_counter()
+    readings) left the core's step for the next frame."""
+    flown = core_flight.current
+    if scene.frame_current == flown.frame_number:
+        return
+    flown.frame_number = scene.frame_current
+    now = time.perf_counter()
+    dt = round(min(now - flown.frame_time, MAX_MODAL_INTERVAL), 9)
+    flown.frame_time = now
+    flown.frame(flown.axes, dt, core_flight.Surroundings(flown.features, selected_obj if selected_obj_bool else None))
+    flown.write(drone_obj, drone_camera)
+    flown.features.scale_lens_clip_objects()
 
 
 def start_physics(context, report=None):
@@ -295,6 +328,8 @@ class FlightFeatures:
     # own meters (sphere.meters_log2())
     _odometer = None
     _earths = ()
+    # Fly by the Core (core_flight.py): None until the flight's first tick decides, then whether the core flies it
+    _core = None
 
     @background.foreground
     def tick(self, context):
@@ -334,6 +369,14 @@ class FlightFeatures:
         now = time.perf_counter()
         self._modal_interval = min(now - self._last_time, MAX_MODAL_INTERVAL)
         self._last_time = now
+
+        # Flown by the core, if the scene asks to and the core can fly it: decided on the first tick, from where the
+        # drone is then (the flight harness places it after the flight's start)
+        if self._core is None:
+            self._core = self.start_core_flight(context)
+        if self._core:
+            self.core_tick(context, controller_axes)
+            return
 
         self.brake()
 
@@ -440,6 +483,69 @@ class FlightFeatures:
             camera_matrix = get_camera_matrix()
             self.refresh_fractals(camera_matrix.translation, camera_matrix)
             self.settle_parts(camera_matrix)
+
+    def start_core_flight(self, context):
+        """Fly by the Core (core_flight.py), if the scene asks to and the core can fly its flight: True once the core's
+        drone is made, where the rig has the drone now. Otherwise False, and the flight is the add-on's own, as before
+        (said why, when the scene asked)."""
+        scene = context.scene
+        if not core_flight.wanted(scene) or drone_obj is None or drone_camera is None:
+            return False
+        why = core_flight.unflyable(scene, drone_obj)
+        if why is None:
+            drone = core_flight.CoreDrone(core_flight.native(), self, drone_obj, drone_camera, get_camera_matrix(),
+                                          time.perf_counter())
+            if drone.scene is None:
+                why = f"the scene's settings make no flight for the core ({drone.error})"
+        if why is not None:
+            self.report({'WARNING'}, f"Fly by the Core: {why}. Flying by the add-on.")
+            return False
+        core_flight.current = drone
+        # The core measures the HUD's readouts, wraps and loops included: the add-on's odometer would only follow along
+        self._odometer = None
+        self.report({'INFO'}, "Flying by the core (experimental)")
+        return True
+
+    def core_tick(self, context, controller_axes):
+        """A tick while the core flies the drone (core_flight.py), in place of everything fly_tick() does after reading
+        the controls: the add-on's own part of the flight (the HUD's gimbals, the click and Select Nearest, the
+        selection, its scaling configs, Keep Drone at Origin, Record Camera and the HUD's horizon, velocity marker and
+        readouts), and the controller's raw axes kept for the core's next frame (fly_core_frame(): the core flies a
+        frame at a time)"""
+        global selected_obj
+        global selected_obj_bool
+        scene = context.scene
+        flown = core_flight.current
+
+        self.drone_ui(context, controller_axes)
+        self.click(context)
+        self.select_nearest()
+        selected_obj = self.get_selected_object()
+        selected_obj_bool = selected_obj and not self.is_drone_part(selected_obj)
+        flown.axes = list(controller_axes)
+
+        # (The scene's settings are made into the core's flight at its frames: a change it can't fly is said here)
+        if flown.error is not None and flown.error != flown.error_said:
+            self.report({'WARNING'}, f"Fly by the Core: the settings changed to ones the core can't fly "
+                                     f"({flown.error}): flying by the last ones")
+        flown.error_said = flown.error
+
+        record_camera = scene.flight_options.record_camera
+        record_obj = scene.objects.get(scene.flight_options.record_obj)
+        current_frame = scene.frame_current
+        offset = tuple(scene.drone_rig.world_offset)
+        self.keep_drone_at_origin(record_camera, record_obj, current_frame)
+        shift = [new - old for new, old in zip(scene.drone_rig.world_offset, offset)]
+        if any(shift):
+            flown.world_moved(shift)
+            flown.write(drone_obj, drone_camera)
+        self.record_camera(record_camera, record_obj, current_frame)
+
+        self.horizon_ui()
+        velocity.set_shown(scene.control_settings.velocity)
+        readings = flown.readings(hud.shown_lines(scene))
+        if readings is not None:
+            hud.set_readings(readings)
 
 
     def fit_scale_range(self):
@@ -1906,6 +2012,8 @@ class FlightFeatures:
         self._tidal_lock_start = None
         self._odometer = None
         self._earths = ()
+        self._core = None
+        core_flight.stop()
 
         if drone_obj:
             if drone_obj.parent:
@@ -1929,6 +2037,7 @@ class FlightFeatures:
         # (physics.py)
         if fly_frame in bpy.app.handlers.frame_change_pre:
             bpy.app.handlers.frame_change_pre.remove(fly_frame)
+        core_flight.stop()
         physics.stop()
         background.hold_heap(False)
         for key in STICKS:

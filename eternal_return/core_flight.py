@@ -1,0 +1,268 @@
+"""Fly by the Core (flight_options.core_flight: experimental, off by default): the drone flown by the core's flight,
+the one Godot's host flies (the eternal_return_flight crate, the binding's Scene and Drone), in place of flight.py's own
+pose math and the physics' frame steps (physics.py). The first stage of TODO.md section 9's thin caller (its c): only
+scenes of plain objects; with a sphere, surface, endless, fractal or Mandelbrot map in the scene, a parented Drone, or
+Record on, the flight is the add-on's own, as before, and says so.
+
+What the core does, a frame at a time (flight.fly_core_frame(): its fixed 0.01 s steps, the pose shown between the last
+two at the frame's time): the physics, the brake, the scale and zoom controls, the camera control, lens clip, auto
+scale, stop at surface, tidal lock, gravity, orbit, wrap, loop, and the HUD's readouts. What stays the add-on's, a tick
+at a time (flight.FlightFeatures.core_tick()): reading the controller, the click and Select Nearest, the selection and
+its scaling configs (which change the scene's settings: the core's Scene is made again from them), the HUD's gimbals,
+horizon and velocity marker, Keep Drone at Origin (the pose is float64, but Blender draws in float32, so the world is
+still moved round a drone kept near the origin), Record Camera and the sound.
+
+The core's pose (its camera's place, the drone's turn, the physics' frame's turn and the drone's scale: world units, a
+drone meter) goes onto the rig as the add-on's own flight lays it out: the Drone object at the drone's place, turned as
+the frame (auto leveling and gravity go by its Z), at the drone's scale; the physics' triangle on it at the object's
+origin, turned by the rest of the drone's turn, with the velocity the HUD's marker reads; the Drone_Camera follows the
+triangle, the camera control's scale its own, and its clip planes the core's. A flight that ends goes on from the
+triangle and the object either way: the next flight, the add-on's or the core's, takes over from them.
+"""
+import json
+import math
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+from . import endless
+from . import flight_settings
+from . import mandelbrot
+from . import physics
+from . import sphere
+from . import surface
+
+# The core's binding to fly by, in place of the installed wheel's own (eternal_return_core._native): None for the
+# wheel's. The flight harness's probes set the core repo's own build here, to fly a core not yet released.
+NATIVE = None
+
+# The core's drone flying this flight (a CoreDrone), else None: flight.py leaves the flight to it while there is one
+current = None
+
+
+def native():
+    """The core's binding with the flight in it (Scene, Drone), or None if the installed core is older than that"""
+    module = NATIVE if NATIVE is not None else getattr(physics.core, "_native", None)
+    return module if module is not None and hasattr(module, "Scene") and hasattr(module, "Drone") else None
+
+
+def wanted(scene):
+    """Whether the scene asks to fly by the core (an add-on registered before the switch was has no such setting)"""
+    return bool(getattr(scene.flight_options, "core_flight", False))
+
+
+def unflyable(scene, drone_obj):
+    """Why the core can't fly this scene's flight yet (a sentence), or None if it can: plain objects only, so far. The
+    maps that build round the drone (sphere and surface maps, the Earth's among them, endless maps and fractals, a
+    Mandelbrot floor) have their own hooks in the flight (loops, recenters, the point below), which this stage leaves
+    the add-on's."""
+    if native() is None:
+        return "the installed Eternal Return core has no flight for Blender yet (0.22.0 or later)"
+    if drone_obj.parent is not None:
+        return "the Drone is parented to another object"
+    if scene.flight_options.record:
+        return "Record (the flight's inputs) replays the add-on's own physics"
+    if mandelbrot.floor_object(scene) is not None:
+        return "the scene has a Mandelbrot floor"
+    for obj in scene.objects:
+        if sphere.is_sphere(obj) or surface.is_surface(obj):
+            return f"{obj.name} is a sphere or surface map"
+        if endless.is_endless(obj):
+            return f"{obj.name} is an endless map"
+    return None
+
+
+def stop():
+    """The flight's end (or a new one's start): the core's drone let go. The rig stays where it left it."""
+    global current
+    current = None
+
+
+def quaternion_multiply(a, b):
+    """The quaternion a then b (w, x, y, z), in float64"""
+    return (a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+            a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+            a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+            a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0])
+
+
+def conjugate(q):
+    return (q[0], -q[1], -q[2], -q[3])
+
+
+def exact(values):
+    """Numbers as a flight state writes them (the core's exact()): each as the text that reads back to the same
+    float64 (Python's repr): a number, or a list of them (any sequence: a Vector, an array)"""
+    if isinstance(values, (int, float)):
+        return repr(float(values))
+    return [repr(float(v)) for v in values]
+
+
+class Surroundings:
+    """The selection as the add-on measures it, for the core's steps (its Surroundings): the selected object's origin,
+    the nearest point of its mesh (flight.get_closest_point_on_mesh(), as auto scale's, tidal lock's and gravity's Mesh
+    settings measure), its turn, and which object it is (its session id: a new selection starts auto scale over).
+    Nothing while nothing is selected."""
+
+    def __init__(self, features, selected):
+        self.features = features
+        self.selected = selected
+
+    def measure(self, p):
+        selected = self.selected
+        if selected is None:
+            return None
+        if isinstance(selected, Vector):
+            # A point (the Click Override's), its own nearest point
+            return (tuple(selected), tuple(selected), False, (1.0, 0.0, 0.0, 0.0), 0)
+        world = selected.matrix_world
+        nearest = None
+        if selected.type == 'MESH':
+            nearest = tuple(self.features.get_closest_point_on_mesh(selected, Vector(p)))
+        return (tuple(world.translation), nearest, False, tuple(world.to_quaternion()), selected.session_uid)
+
+
+class CoreDrone:
+    """The core's drone flying the add-on's (current): its Scene, made from the scene's settings as the exporters write
+    them (flight_settings.py) and made again whenever they change (a click's scaling config, the panel), its Drone,
+    and how the rig carries the drone (the camera's turn and place on the drone). features is the Fly operator (its
+    measures of the selection), now the flight's clock (perf_counter()) as the drone is made."""
+
+    def __init__(self, module, features, drone_obj, drone_camera, camera_matrix, now):
+        self.native = module
+        self.features = features
+        scene = bpy.context.scene
+        # The controller's raw axes as the last tick read them (none yet: at rest), the frame flown last and when, and
+        # the error last said (flight.fly_core_frame(), flight.FlightFeatures.core_tick())
+        self.axes = []
+        self.frame_number = None
+        self.frame_time = now
+        self.error_said = None
+
+        # The drone as the rig has it: the Drone object's turn is the physics' frame, the triangle's state on it the
+        # rest of the drone's turn (the core's state: the add-on's last flight, or the flight harness's rest)
+        location, frame, scale = drone_obj.matrix_world.decompose()
+        state = physics.state if physics.state is not None else physics.at_rest()
+        frame = tuple(frame.normalized())
+        turn = quaternion_multiply(frame, tuple(state.orientation))
+        s = max(scale)
+        triangle = drone_obj.matrix_world @ Vector(state.position)
+        camera = camera_matrix.translation
+
+        # The camera on the drone: its turn (the triangle's own and the camera's on it; Camera Tilt) and its place on
+        # the triangle (drone meters, the drone's axes: none on a rig Add Drone built), measured once, at the start
+        view = camera_matrix.to_3x3().normalized().to_quaternion()
+        self.on_drone = quaternion_multiply(conjugate(turn), tuple(view))
+        self.offset = physics.rotation_matrix(turn).T @ np.array(camera - triangle, dtype=np.float64) / s
+
+        # The rig the core's Scene is made with, as the exporters write it, but the camera's turns as measured here
+        # (the exporter's assume the triangle at rest on the Drone object)
+        rig = flight_settings.rig(Matrix.Identity(4))
+        rig["camera"] = list(self.on_drone)
+        rig["camera_rotation"] = list(view)
+        self.rig = json.dumps(rig)
+        self.key = None
+        self.scene = None
+        self.error = None
+        self.flight()
+        if self.scene is None:
+            return
+
+        # The drone where the rig has it, going on as it was: its velocity in the world's axes, its clip planes and
+        # lens clip, its camera's own size (the camera control's)
+        velocity = physics.rotation_matrix(frame) @ np.array(state.velocity, dtype=np.float64)
+        self.drone = module.Drone(self.scene, tuple(camera), s)
+        rest = scene.control_settings.default_clip_start
+        self.drone.follow(json.dumps({
+            "position": exact(camera), "orientation": exact(turn), "frame": exact(frame), "scale": exact(s),
+            "clip": exact((drone_camera.data.clip_start, drone_camera.data.clip_end)), "clip_rest": exact(rest),
+            "camera_scale": exact(drone_camera.scale.z), "velocity": exact(velocity)}))
+        # What write() last put on the rig (the state's pose, clip, velocity and camera scale), and the camera's world
+        # matrix as the core has it, which flight.get_camera_matrix() gives while the core flies
+        self.written = None
+        self.camera_matrix = camera_matrix.copy()
+        self.shown = None
+
+    def flight(self):
+        """The core's Scene for the scene's settings as they are now, made again when they've changed (Keep Drone at
+        Origin's offset among them: a wrap's pivot is in the scene's first coordinates). A change the core can't fly
+        (a setting out of its range) keeps the last Scene, and says why (error)."""
+        scene = bpy.context.scene
+        settings = json.dumps(flight_settings.scene_settings())
+        offset = tuple(scene.drone_rig.world_offset)
+        key = (settings, offset)
+        if key == self.key:
+            return self.scene
+        self.key = key
+        made = self.native.Scene(settings, self.rig, json.dumps({"world_offset": list(offset)}), False)
+        if made.error is not None:
+            self.error = made.error
+            return self.scene
+        self.error = None
+        self.scene = made
+        return made
+
+    def frame(self, axes, dt, surroundings):
+        """A frame of dt seconds flown by the controller's raw axes, the selection measured through surroundings"""
+        scene = self.flight()
+        self.drone.frame(scene, [float(a) for a in axes], {}, dt, surroundings)
+        self.shown = json.loads(self.drone.state())
+
+    def world_moved(self, shift):
+        """Keep Drone at Origin moved the world by -shift (and the Drone object with it): the core's drone relabeled
+        alike, and the camera's matrix"""
+        self.drone.rescale(1.0, tuple(-x for x in shift))
+        self.shown = json.loads(self.drone.state())
+        self.camera_matrix.translation -= Vector(shift)
+
+    def write(self, drone_obj, drone_camera):
+        """The drone as the core shows it now (between its last two steps) put on the rig: the Drone object, the
+        physics' triangle on it, the camera's scale and clip planes. Nothing's written while nothing changed (the
+        drone at rest), so a hovering drone doesn't have Blender evaluate it again every tick."""
+        state = self.shown
+        floats = lambda key: tuple(float(v) for v in state[key])
+        position, turn, frame = floats("position"), floats("orientation"), floats("frame")
+        s, camera_scale = float(state["scale"]), float(state["camera_scale"])
+        clip, velocity = floats("clip"), floats("velocity")
+        written = (position, turn, frame, s, camera_scale, clip, velocity)
+        if written == self.written:
+            return
+        self.written = written
+
+        # The Drone object: at the triangle's place (the camera's less its place on the drone), turned as the frame,
+        # at the drone's scale; float64 until Blender keeps it
+        to_frame = physics.rotation_matrix(frame)
+        to_drone = physics.rotation_matrix(turn)
+        matrix = np.identity(4)
+        matrix[:3, :3] = to_frame * s
+        matrix[:3, 3] = np.array(position) - s * (to_drone @ self.offset)
+        drone_obj.matrix_world = Matrix(matrix.tolist())
+
+        # The triangle on it: the rest of the drone's turn, at the object's origin, carrying the velocity (in the
+        # object's axes) the HUD's marker reads. The physics' state with it, which the next flight takes over from.
+        physics.state = physics.core.DroneState((0.0, 0.0, 0.0), tuple((to_frame.T @ np.array(velocity)).tolist()),
+                                                quaternion_multiply(conjugate(frame), turn))
+        physics.write(drone_obj, physics.state)
+
+        if tuple(drone_camera.scale) != (camera_scale,) * 3:
+            drone_camera.scale = (camera_scale,) * 3
+        drone_camera.data.clip_start, drone_camera.data.clip_end = clip
+
+        # The camera's world matrix as the core has it: what the depsgraph will make of the rig, worked out now
+        camera = np.identity(4)
+        camera[:3, :3] = physics.rotation_matrix(quaternion_multiply(turn, self.on_drone)) * (s * camera_scale)
+        camera[:3, 3] = position
+        self.camera_matrix = Matrix(camera.tolist())
+
+    def readings(self, shown_lines):
+        """The HUD's readouts the core measured, as hud.set_readings() takes them (those shown, by name), or None
+        before its first measure: Scale is the camera's, the camera control's size and all, as the add-on's"""
+        readings = self.shown.get("readings") if self.shown else None
+        if not readings:
+            return None
+        number = lambda key: None if readings.get(key) is None else float(readings[key])
+        values = {"Altitude": (number("altitude"), -1 if readings.get("below") else 1), "Speed": number("speed"),
+                  "Scale": float(readings["scale"]) + math.log10(float(self.shown["camera_scale"])),
+                  "Scale Speed": float(readings["scale_speed"])}
+        return {name: values[name] for name in shown_lines if name in values}

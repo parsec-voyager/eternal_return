@@ -34,7 +34,7 @@ class DroneRig(bpy.types.PropertyGroup):
 
 
 class FlightOptions(bpy.types.PropertyGroup):
-    """Recording and sound settings (scene.flight_options)"""
+    """Recording and sound settings, and Fly by the Core (scene.flight_options)"""
     record: bpy.props.BoolProperty(
         name="Record", description="Record the flight's inputs as keyframes on the Drone. Playing the timeline "
                                    "replays them", default=False)
@@ -50,6 +50,13 @@ class FlightOptions(bpy.types.PropertyGroup):
         name="Drone Sound", description="The sound the drone makes while flying",
         items=[(name, text, f"Play {name} while flying") for name, text, _speed in sound.SOUNDS],
         default=sound.SOUNDS[0][0])
+    # Here, not among the controls' settings: those are the flight's, which the exporters write for Godot's host and
+    # Store Controls keeps, and this switch is Blender's alone (Godot always flies by the core)
+    core_flight: bpy.props.BoolProperty(
+        name="Fly by the Core",
+        description="Experimental: fly the drone by the Eternal Return core's flight, the one the Godot host flies, "
+                    "instead of the add-on's own. Scenes of plain objects only: with a sphere, surface, endless or "
+                    "Mandelbrot map, or Record on, the drone flies by the add-on as before", default=False)
 
 
 # The settings groups, by the scene attribute each is kept under

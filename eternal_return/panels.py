@@ -217,7 +217,7 @@ class ER_PT_UI_Record(SubPanel, bpy.types.Panel):
 
 
 class ER_PT_UI_Extras(SubPanel, bpy.types.Panel):
-    """Extras Subpanel: the drone's sound"""
+    """Extras Subpanel: the drone's sound, and Fly by the Core (experimental)"""
     bl_label = "Extras"
     bl_idname = "ER_PT_UI_Extras"
 
@@ -226,6 +226,7 @@ class ER_PT_UI_Extras(SubPanel, bpy.types.Panel):
         flight_options = context.scene.flight_options
         layout.prop(flight_options, "drone_sound", text="Drone Sound")
         layout.prop(flight_options, "volume", text="Sound Volume", slider=True)
+        layout.prop(flight_options, "core_flight", text="Fly by the Core (Experimental)", icon='EXPERIMENTAL')
 
 
 class ER_PT_UI_Maps(SubPanel, bpy.types.Panel):
