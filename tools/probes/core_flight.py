@@ -1,0 +1,97 @@
+"""Flight harness probe (tools/flight_sim.py --probe) for Fly by the Core (core_flight.py): the drone as each frame
+shows it, logged to <out>/core_flight.json for tools/core_flight_check.py to compare the core's flight with the
+add-on's, and, flown by the core, whether the rig Blender draws shows the core's pose.
+
+With CORE_FLIGHT=1 in the environment it turns Fly by the Core on first (registering the switch on the installed
+add-on's settings group if that one predates it: the harness flies the working copy with the installed add-on's
+registered settings). If the installed core has no flight for Blender yet, it flies by the core repo's own build
+(CORE_NATIVE, default ~/workspaces/eternal_return_core/python/eternal_return_core/_native.abi3.so), loaded as a
+module of its own beside the installed wheel.
+
+Each frame (after the frame's evaluation): the camera's place in the scene's first coordinates (Keep Drone at Origin
+undone), the drone's scale, the clip planes, the selection, the readouts; flown by the core, also how far the drawn
+camera (the depsgraph's, from the Drone object and its triangle) is from the core's camera matrix: its place (in drone
+scales) and turn (radians). Prints a COREFLIGHT summary line.
+"""
+import importlib
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import sys
+import types
+
+import bpy
+from mathutils import Vector
+
+CORE_NATIVE = os.environ.get("CORE_NATIVE", os.path.expanduser(
+    "~/workspaces/eternal_return_core/python/eternal_return_core/_native.abi3.so"))
+LOG = {"frames": [], "mode": None, "worst_place": 0.0, "worst_turn": 0.0, "reports": []}
+STATE = {}
+
+
+def dev_native():
+    """The core repo's binding, as er_core_dev._native (its init is PyInit__native, so it keeps that last name)"""
+    sys.modules.setdefault("er_core_dev", types.ModuleType("er_core_dev"))
+    loader = importlib.machinery.ExtensionFileLoader("er_core_dev._native", CORE_NATIVE)
+    spec = importlib.util.spec_from_file_location("er_core_dev._native", CORE_NATIVE, loader=loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def setup(m):
+    try:
+        core_flight = importlib.import_module(m.__package__ + ".core_flight")
+    except ImportError:
+        # An add-on from before Fly by the Core (a baseline): only logged
+        STATE["core_flight"] = None
+        return
+    STATE["core_flight"] = core_flight
+    if core_flight.native() is None:
+        core_flight.NATIVE = dev_native()
+    if os.environ.get("CORE_FLIGHT") == "1":
+        options = bpy.context.scene.flight_options
+        if not hasattr(options, "core_flight"):
+            type(options).core_flight = bpy.props.BoolProperty(name="Fly by the Core", default=False)
+        options.core_flight = True
+
+
+def frame(t, frame_count, m, scene):
+    camera = m.drone_camera
+    matrix = camera.matrix_world
+    entry = {
+        "t": round(t, 6), "frame": frame_count,
+        "location": list(matrix.translation + Vector(scene.drone_rig.world_offset)),
+        "scale": m.drone_obj.matrix_world.to_scale().z, "clip": [camera.data.clip_start, camera.data.clip_end],
+        "selected": m.selected_obj.name if m.selected_obj_bool and hasattr(m.selected_obj, "name") else "",
+        "readouts": dict(m.hud.lines),
+    }
+    flown = STATE["core_flight"].current if STATE["core_flight"] is not None else None
+    LOG["mode"] = "core" if flown is not None else "addon"
+    if flown is not None:
+        # The drawn camera against the core's: the depsgraph's evaluation of what write() put on the rig
+        core = flown.camera_matrix
+        scale = max(core.to_scale())
+        place = (matrix.translation - core.translation).length / scale
+        turn = matrix.to_3x3().normalized().to_quaternion().rotation_difference(
+            core.to_3x3().normalized().to_quaternion()).angle
+        turn = min(turn, 2.0 * math.pi - turn)
+        entry["rig_place"], entry["rig_turn"] = place, turn
+        # The core's last step, as against the pose shown (between its last two steps: up to a step behind)
+        position, _turn, _frame, scale = flown.drone.pose
+        entry["core_step"] = {"location": [p + o for p, o in zip(position, scene.drone_rig.world_offset)],
+                              "scale": scale, "clip": list(flown.drone.clip)}
+        LOG["worst_place"] = max(LOG["worst_place"], place)
+        LOG["worst_turn"] = max(LOG["worst_turn"], turn)
+    LOG["frames"].append(entry)
+
+
+def report(out):
+    with open(os.path.join(out, "core_flight.json"), "w") as f:
+        json.dump(LOG, f)
+    last = LOG["frames"][-1] if LOG["frames"] else {}
+    print(f"COREFLIGHT mode {LOG['mode']}, {len(LOG['frames'])} frames; rig against the core's pose: worst place "
+          f"{LOG['worst_place']:.2e} drone scales, turn {LOG['worst_turn']:.2e} rad; end at {last.get('location')} "
+          f"scale {last.get('scale')}")
