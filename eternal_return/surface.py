@@ -1173,15 +1173,17 @@ class Below:
     level's lattice.
 
     Found by a walk over the faces down to the nearest point: from the anchor's point, or from start (face, U, V: a
-    point of level n there; stay()), down to the nearest point of the dip it starts in."""
+    point of level n there; stay()), down to the nearest point of the dip it starts in. The core walks it (from_core());
+    the walk below in Python is where the core leaves it to the add-on (a smooth chart's, by a border where no piece is
+    regular), and with core=False the reference tools/checks/below.py holds the core's walk to."""
 
-    def __init__(self, world, p, start=None):
+    def __init__(self, world, p, start=None, core=True):
         self.world = world
         # The level its base is a point of: the world's now. A loop changes the world in place (dive(), climb()), and
         # the base read at the world's new level put the point k^j times nearer its face's corner: after every loop
         # stay() walked from there, to whichever dip, and over a saddle corner the point below jumped to the other one
         self.n = world.n
-        if self.from_core(world, p, start):
+        if core and self.from_core(world, p, start):
             return
         top = world.topology
         N = world.N

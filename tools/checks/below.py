@@ -1,13 +1,19 @@
-"""The point below (surface.Below) by the core (Rust: surface_below) against the add-on's own walk, on recorded maps'
-worlds (tools/probes/record_builds.py: every recorded build that was sent its world and its point below): the drone's
-own point, points round it a tenth of its height to a hundred heights away, points far enough to start from the
-search of every face, and walks from a start (the drone's base).
+"""The point below (surface.Below) by the core (Rust: surface_below) against the add-on's own walk (Below(...,
+core=False): the Python one the core leaves a smooth chart's border to), on recorded maps' worlds
+(tools/probes/record_builds.py: every recorded build that was sent its world and its point below): the drone's own
+point, points round it a tenth of its height to a hundred heights away, points far enough to start from the search of
+every face, and walks from a start (the drone's base).
 
     <Blender's python> -I tools/checks/below.py --core <folder> [--tolerance <t>] <recordings folder> ...
 
 --core: where an eternal_return_core wheel with surface_below is unpacked. The face and the base must be the same; the
 offset in steps, the base's offset, the foot and the normal within tolerance (1e-9) of their size, and the height
-too. Also how long each way took. PASS or FAIL at the end.
+too. Except by a corner on a smooth chart, where the core's walk also looks at the faces round the vertex that the
+Python walk can't cross to (below.rs: the vertex fix): there the core's point may be another face's, as long as it's no
+further. Also how long each way took. PASS or FAIL at the end.
+
+On a smooth chart the Python walk asks the core's chart for each face's nearest point too (SmoothChart.nearest()), so
+there what's held to the Python is the walk across faces and the search of every face; on a flat one, all of it.
 """
 
 import importlib
@@ -23,6 +29,9 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PACKAGE = "eternal_return"
 TOLERANCE = 1e-9
+# The core's smooth::CORNER_BITS: past this many bits of cells across a face its walk looks round a vertex from near it
+# too, not only from on it (by_corner())
+CORNER_BITS = 32
 
 
 def main():
@@ -42,7 +51,6 @@ def main():
     if getattr(surface._native, "surface_below", None) is None:
         print("FAIL (no core with surface_below: --core)")
         return 1
-    native = surface._native
     rng = random.Random(7)
     failed = 0
     for folder in arguments:
@@ -75,25 +83,23 @@ def main():
                 offset = np.array([rng.gauss(0.0, 1.0) for _ in range(3)])
                 points.append((offset / np.linalg.norm(offset) * units * world.rho, None))
             cases.append((world, points))
-        seconds, count, bad = [0.0, 0.0], 0, 0
+        seconds, count, bad, fixed = [0.0, 0.0], 0, 0, 0
         for world, points in cases:
             for p, start in points:
                 found = []
-                for k, core in enumerate((native, None)):
-                    surface._native = core
-                    try:
-                        # (Timed the second time: the first grows the chart's trees and caches for both)
-                        for timed in (False, True):
-                            start_time = time.perf_counter()
-                            try:
-                                answer = surface.Below(world, p, start)
-                            except Exception as error:
-                                answer = repr(error)
-                            if timed:
-                                seconds[k] += time.perf_counter() - start_time
-                                found.append(answer)
-                    finally:
-                        surface._native = native
+                # The core's walk, then the add-on's own (core=False, not the core turned off: since the fallbacks
+                # went on 2 December, the rest of what the walk asks needs the core)
+                for k, core in enumerate((True, False)):
+                    # (Timed the second time: the first grows the chart's trees and caches for both)
+                    for timed in (False, True):
+                        start_time = time.perf_counter()
+                        try:
+                            answer = surface.Below(world, p, start, core=core)
+                        except Exception as error:
+                            answer = repr(error)
+                        if timed:
+                            seconds[k] += time.perf_counter() - start_time
+                            found.append(answer)
                 count += 1
                 a, b = found
                 problems = []
@@ -102,6 +108,13 @@ def main():
                         problems.append(f"{a if isinstance(a, str) else 'found'} against {b if isinstance(b, str) else 'found'}")
                 else:
                     if a.face != b.face or tuple(a.base) != tuple(b.base):
+                        nearer = squared_distance(b) - squared_distance(a)
+                        if by_corner(world, b) and nearer >= -TOLERANCE * max(squared_distance(b), 1.0):
+                            fixed += 1
+                            if fixed <= 6:
+                                print(f"    BY A CORNER n {world.n} p {np.round(p, 6)} start {start}: face {a.face} {a.base} "
+                                      f"against {b.face} {b.base}, the core's {nearer:.3g} square units nearer")
+                            continue
                         problems.append(f"face {a.face} {a.base} against {b.face} {b.base}")
                     else:
                         for field in ("d", "base_offset", "foot", "normal"):
@@ -116,10 +129,33 @@ def main():
                     failed += 1
                     if bad <= 6:
                         print(f"    DIFFERENT n {world.n} p {np.round(p, 6)} start {start}: " + "; ".join(problems[:3]))
-        print(f"{os.path.basename(folder.rstrip('/'))}: {count - bad} of {count} the same | core {1e3 * seconds[0]:.1f} ms, "
-              f"Python {1e3 * seconds[1]:.1f} ms")
+        print(f"{os.path.basename(folder.rstrip('/'))}: {count - bad - fixed} of {count} the same, {fixed} the core's nearer "
+              f"by a corner | core {1e3 * seconds[0]:.1f} ms, Python {1e3 * seconds[1]:.1f} ms")
     print("PASS" if not failed else f"FAIL ({failed} different)")
     return 1 if failed else 0
+
+
+def squared_distance(below):
+    """The squared distance (units) from below's point to the surface's point it found"""
+    return float(np.sum((below.q - below.foot) ** 2))
+
+
+def by_corner(world, below):
+    """Whether the Python walk's point is where the core's walk also looks at every face round a vertex (below.rs: its
+    vertex fix, a smooth chart's): a face's corner (a face by the vertex alone is no neighbour of the walk, which only
+    crosses sides), or past 2^CORNER_BITS cells across a face, near one"""
+    top, N = world.topology, world.N
+    if top.chart.flat_cells:
+        return False
+    # (int / int, correctly rounded: for an N past a float's range too)
+    inv_n = 1 / N
+    (Ub, Vb), d = below.base, [float(x) for x in below.d]
+    fu, fv = Ub / N + d[0] * inv_n, Vb / N + d[1] * inv_n
+    ru, rv = (0 if fu < 0.5 else 1), (0 if fv < 0.5 else 1)
+    if int(top._sides[below.face]) == 3 and ru == rv == 1:
+        return False
+    on = all(base + round(x) == r * N and abs(x - round(x)) < 1e-6 for base, x, r in zip(below.base, d, (ru, rv)))
+    return on or (N.bit_length() > CORNER_BITS and abs(fu - ru) + abs(fv - rv) < 1e-2)
 
 
 if __name__ == "__main__":
