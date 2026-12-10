@@ -1058,6 +1058,11 @@ def main():
                 origin = start_origin(start)
                 here = origin.inverted() @ m.drone_camera.matrix_world.translation
                 aim(m, origin, here, start["look_at"])
+                if getattr(getattr(m, "core_flight", None), "current", None) is not None:
+                    # Flown by the core (Fly by the Core): its drone made again where the harness turned the rig (as
+                    # a flight starting there), else the core's pose undid the turn
+                    m.core_flight.stop()
+                    op._core = op.start_core_flight(bpy.context)
                 turn_after_click = False
                 events.append((clock.t, "TURN", "the harness turned the camera to look_at (not a jump cut)"))
                 if start.get("track"):

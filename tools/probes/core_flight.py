@@ -9,9 +9,10 @@ registered settings). If the installed core has no flight for Blender yet, it fl
 module of its own beside the installed wheel.
 
 Each frame (after the frame's evaluation): the camera's place in the scene's first coordinates (Keep Drone at Origin
-undone), the drone's scale, the clip planes, the selection, the readouts; flown by the core, also how far the drawn
-camera (the depsgraph's, from the Drone object and its triangle) is from the core's camera matrix: its place (in drone
-scales) and turn (radians). Prints a COREFLIGHT summary line.
+undone), the drone's scale, the clip planes, the selection, the readouts (and on a map, its height over it in drone
+scales and its depth; over a Mandelbrot floor, also the exact c under the camera and the zoom); flown by the core, also
+how far the drawn camera (the depsgraph's, from the Drone object and its triangle) is from the core's camera matrix:
+its place (in drone scales) and turn (radians). Prints a COREFLIGHT summary line.
 """
 import importlib
 import importlib.machinery
@@ -78,6 +79,18 @@ def frame(t, frame_count, m, scene):
         height = Vector(anchored.surface_vector(selected, matrix.translation)).length
     elif isinstance(selected, bpy.types.Object) and m.fractal.is_fractal(selected):
         height = (m.fractal.closest_point(selected, matrix.translation) - matrix.translation).length
+    # Over a Mandelbrot floor (its world loops with the drone whatever is selected): the height over its plane, and
+    # where the drone is in the set: the exact c straight below the camera ("re im bits", hex) and the zoom, log2 of
+    # the set's units a drone scale, both the same through a loop (the floor's mapping scaled with the drone about
+    # the point below: mandelbrot.loop())
+    floor = m.mandelbrot.floor_object(scene)
+    if floor is not None and selected is not None:
+        height = abs(matrix.translation.z - floor.matrix_world.translation.z)
+        mapping = m.mandelbrot.mapping_of(floor)
+        offset = m.mandelbrot.world_offset(scene)
+        re, im, bits = mapping.c_at((matrix.translation.x + offset[0], matrix.translation.y + offset[1]))
+        entry["c"] = f"{re:#x} {im:#x} {bits}"
+        entry["zoom"] = mapping.log2_units() + math.log2(entry["scale"])
     if height is not None:
         entry["height"] = height / entry["scale"]
         entry["depth"] = float(scene.get(m.odometer.UNIT_KEY, 0.0)) + math.log2(entry["scale"])
@@ -87,13 +100,15 @@ def frame(t, frame_count, m, scene):
         # The drawn camera against the core's: the depsgraph's evaluation of what write() put on the rig
         core = flown.camera_matrix
         scale = max(core.to_scale())
-        place = (matrix.translation - core.translation).length / scale
+        # (a drone shrunk past float32's range: the core's camera matrix, a Matrix, has no size left to measure by)
+        place = (matrix.translation - core.translation).length / scale if scale > 0.0 else math.inf
         turn = matrix.to_3x3().normalized().to_quaternion().rotation_difference(
             core.to_3x3().normalized().to_quaternion()).angle
         turn = min(turn, 2.0 * math.pi - turn)
         entry["rig_place"], entry["rig_turn"] = place, turn
         # The core's last step, as against the pose shown (between its last two steps: up to a step behind)
         position, _turn, _frame, scale = flown.drone.pose
+        entry["core_scale"] = scale
         entry["core_step"] = {"location": [p + o for p, o in zip(position, scene.drone_rig.world_offset)],
                               "scale": scale, "clip": list(flown.drone.clip)}
         LOG["worst_place"] = max(LOG["worst_place"], place)

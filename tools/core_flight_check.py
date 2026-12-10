@@ -9,11 +9,13 @@ also checks the rig Blender draws shows the core's pose.
 With --baseline <repo>, the add-on's flight is also flown by another checkout's add-on (the commit before, say) and
 compared to this one's with the switch off: they must match exactly.
 
-The maps (MAPS: the core repo's shadow run's dives, tools/core_shadow_all.py's, at a surface map, a sphere, the Earth
-and an endless fractal) fly the same way, the map's loops and recenters the host's, relabeling the core's drone. Their
-places don't compare (each loop and recenter relabels the world, the two flights a frame apart at times), so they're
-compared by what a relabel leaves as it was: the drone's height over the map in drone scales, and its depth (log2 of
-its true scale); and each flight's worst change of them from one frame to the next, a jump at a loop showing there.
+The maps (MAPS: the core repo's shadow run's dives, tools/core_shadow_all.py's, at a surface map, a sphere, the Earth,
+an endless fractal, a Mandelbrot floor and an Earth of 3D tiles) fly the same way, the map's loops and recenters the
+host's, relabeling the core's drone. Their places don't compare (each loop and recenter relabels the world, the two
+flights a frame apart at times), so they're compared by what a relabel leaves as it was: the drone's height over the
+map in drone scales, and its depth (log2 of its true scale); and each flight's worst change of them from one frame to
+the next, a jump at a loop showing there. Over a Mandelbrot floor, also how far each flight's drone moves in the set
+from one frame to the next (the c under it and the zoom): a floor that didn't follow a loop jumps there.
 
 Run with the system Python, from anywhere:
 
@@ -29,6 +31,7 @@ import math
 import os
 import shutil
 import subprocess
+from fractions import Fraction
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,6 +45,7 @@ DIVE = lambda throttle: [{"t": 0.0, "throttle": 0.0, "click": 0}, {"t": 0.02, "c
                          {"t": 1.5, "throttle": throttle}]
 SPHERE = {"start": {"click_select": "Sphere", "look_at": [0.0, 0.0, 0.0], "track": True}, "duration": 20.0,
           "sticks": DIVE(0.6)}
+MANDELBROT = {"relative_to": "Mandelbrot", "scale": 1.0, "clip": [0.5, 50000.0]}
 # name: (the map, its flight plan or a plan file's path)
 MAPS = {
     "darb_dive": (f"{TESTS}/darb_surface/darb_torus.blend",
@@ -50,6 +54,18 @@ MAPS = {
     "sphere_dive": (f"{TESTS}/sphere/sphere_cube.blend", SPHERE),
     "earth_dive": (f"{TESTS}/sphere/earth/earth.blend", SPHERE),
     "gems_dive": (f"{TESTS}/gem_galaxy/gem_galaxy.blend", f"{TESTS}/gem_galaxy/flights/gems_dive.json"),
+    # A Mandelbrot floor: its config's auto scale to the mesh, loops by 2 about the point below, the floor's mapping
+    # following each (the add-on's loops, flown by the core too: core_flight.host_loops())
+    "mandelbrot_dive": (f"{TESTS}/mandelbrot/mandelbrot_exact.blend",
+                        {"start": dict(MANDELBROT, location=[-6.0, 0.0, 6.0], click_at=[0.0, 0.0, 0.0],
+                                       look_at=[0.0, 0.0, 0.0], track=True), "duration": 30.0, "sticks": DIVE(0.5)}),
+    "mandelbrot_climb": (f"{TESTS}/mandelbrot/mandelbrot_exact.blend",
+                         {"start": dict(MANDELBROT, location=[0.0, 0.0, 9.0], click_at=[10.0, 0.0, 0.0], turn_at=0.3,
+                                        look_at=[40.0, 0.0, 30.0]),
+                          "settings": {"auto_scale_max_at_start": False}, "duration": 20.0, "sticks": DIVE(0.6)}),
+    # An Earth of 3D tiles: headless, no tile streams (no window to draw in), so its floor over their ground (the core's
+    # floor hook) never comes into it; measured to the sphere at the valley level it starts with (tiles_base)
+    "google_earth_dive": (f"{TESTS}/sphere/earth/google_earth.blend", dict(SPHERE, duration=8.0)),
 }
 
 
@@ -64,7 +80,8 @@ def scenarios():
 
 def fly(repo, scene, plan, out, core):
     """One flight through repo's harness and add-on; the probe's log, or None (with the output's tail printed)"""
-    env = dict(os.environ, CORE_FLIGHT="1" if core else "0")
+    # (a key that isn't one: headless, no tile streams, but an Earth of 3D tiles never asks Google with the real one)
+    env = dict(os.environ, CORE_FLIGHT="1" if core else "0", GOOGLE_MAPS_API_KEY="no-key-in-tests")
     probe = os.path.join(REPO, "tools", "probes", "core_flight.py")
     run = subprocess.run([BLENDER, "-b", scene, "--python", os.path.join(repo, "tools", "flight_sim.py"), "--", plan,
                           "--out", out, "--every", "100000", "--timing", "--addon", "working", "--probe", probe],
@@ -125,6 +142,32 @@ def map_compare(a, b):
     return height, depth, len(frames), jumps(a), jumps(b)
 
 
+def mandelbrot_compare(a, b):
+    """Over a Mandelbrot floor, where each log's drone is in the set from one frame to the next: (the worst move of the
+    c under the camera, in drone scales, and the worst change of the zoom, log2), for a then b, or None without a
+    floor. A floor that didn't follow a loop jumps there: the zoom by the loop's factor, the c under the drone too. (Not
+    one flight's c against the other's: tracking aims at a world point, which each loop, about a point below a frame
+    apart in the two, maps to a slightly different c, so the two drift apart in the set.) The c's are exact (fixed
+    point, "re im bits"): deep down, a drone scale is far finer than a float64 c can tell."""
+    def c(entry):
+        re, im, bits = entry["c"].split()
+        return Fraction(int(re, 16), 2 ** int(bits)), Fraction(int(im, 16), 2 ** int(bits))
+
+    def jumps(log):
+        frames = [f for f in log["frames"] if "c" in f]
+        moved = zoomed = 0.0
+        for x, y in zip(frames, frames[1:]):
+            (re_x, im_x), (re_y, im_y) = c(x), c(y)
+            # (in drone scales: the set's units over its units a drone scale, 2^zoom, the power of 2 exact)
+            per_scale = Fraction(2) ** round(x["zoom"])
+            across = math.hypot(float((re_y - re_x) / per_scale), float((im_y - im_x) / per_scale))
+            moved = max(moved, across * 2.0 ** (round(x["zoom"]) - x["zoom"]))
+            zoomed = max(zoomed, abs(y["zoom"] - x["zoom"]))
+        return (moved, zoomed) if frames else None
+    first, second = jumps(a), jumps(b)
+    return None if first is None or second is None else (*first, *second)
+
+
 def fly_map(name, path, plan, work, baseline):
     """A map's dive (MAPS) by the add-on and by the core, compared (map_compare()), in a copy of the map"""
     scene = os.path.join(work, name + ".blend")
@@ -151,6 +194,11 @@ def fly_map(name, path, plan, work, baseline):
             f"rig against the core's pose: place {core['worst_place']:.1e}, turn {core['worst_turn']:.1e}; loops "
             f"{len(loops(addon))}/{len(loops(core))}; ms a frame, ticks + frame step, median "
             f"{addon['tick_ms']}/{core['tick_ms']}")
+    in_set = mandelbrot_compare(addon, core)
+    if in_set is not None:
+        line += (f"; in the Mandelbrot set, worst frame to frame, add-on/core: c below moved {in_set[0]:.3g}/"
+                 f"{in_set[2]:.3g} drone scales, zoom {in_set[1]:.3g}/{in_set[3]:.3g} (log2); end zoom "
+                 f"{end_a.get('zoom', 0):.4g}/{end_c.get('zoom', 0):.4g}")
     if baseline:
         before = fly(os.path.abspath(baseline), scene, plan_path, os.path.join(work, name + "_baseline"), False)
         same = before is not None and before["frames"] == addon["frames"]

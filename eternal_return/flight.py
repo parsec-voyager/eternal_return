@@ -267,7 +267,8 @@ def fly_core_frame(scene):
     dt = round(min(now - flown.frame_time, MAX_MODAL_INTERVAL), 9)
     flown.frame_time = now
     selected = selected_obj if selected_obj_bool else None
-    on_map = core_flight.is_map(selected)
+    # (a map whose world loops, or a Mandelbrot floor's world: the add-on's own loops, not the core's)
+    on_map = core_flight.host_loops(scene, selected)
     flown.frame(flown.axes, dt, core_flight.Surroundings(flown.features, selected, anchored_map(selected)), on_map)
     flown.write(drone_obj, drone_camera)
     # The maps' own moves, the host's, the drone's part of them relabeling the core's drone (rig_moved()), before the
@@ -532,9 +533,9 @@ class FlightFeatures:
     def core_tick(self, context, controller_axes):
         """A tick while the core flies the drone (core_flight.py), in place of everything fly_tick() does after reading
         the controls: the add-on's own part of the flight (the HUD's gimbals, the click and Select Nearest, the
-        selection, its scaling configs, Keep Drone at Origin, Record Camera and the HUD's horizon, velocity marker and
-        readouts), and the controller's raw axes kept for the core's next frame (fly_core_frame(): the core flies a
-        frame at a time)"""
+        selection, its scaling configs, Keep Drone at Origin, Record Camera, an Earth of 3D tiles' valley level and the
+        HUD's horizon, velocity marker and readouts), and the controller's raw axes kept for the core's next frame
+        (fly_core_frame(): the core flies a frame at a time)"""
         global selected_obj
         global selected_obj_bool
         scene = context.scene
@@ -569,6 +570,12 @@ class FlightFeatures:
             flown.write(drone_obj, drone_camera)
         self.record_camera(record_camera, record_obj, current_frame)
 
+        # The Earth's valley level around the drone, which auto scale measures its height over (the core, through
+        # Surroundings: sphere.surface_vector()), followed a tick at a time as fly_tick() follows it
+        for obj in self.sphere_maps():
+            if sphere.is_sphere(obj):
+                sphere.follow_base(obj, get_camera_matrix().translation)
+
         self.horizon_ui()
         velocity.set_shown(scene.control_settings.velocity)
         readings = flown.readings(hud.shown_lines(scene))
@@ -583,9 +590,11 @@ class FlightFeatures:
     def core_map_moves(self, on_map):
         """Flown by the core, after each of its frames (fly_core_frame()): the maps' own moves, decided by the add-on's
         own code as its flight decides them, the drone's part of each relabeling the core's drone (rig_moved()). With a
-        map whose world loops selected (on_map: the core's scene loop is off there), its loops once the drone's scale is
-        past the limits (scale(), by 1: fit_scale_range()'s way into them; the core's float64 flight is never held at
-        them, as Godot's host flies a map); then the recenters of endless, sphere and surface maps (recenter_endless())."""
+        map whose world loops selected, or anything over a Mandelbrot floor (on_map: core_flight.host_loops(); the
+        core's scene loop is off there), its loops once the drone's scale is past the limits (scale(), by 1:
+        fit_scale_range()'s way into them; the core's float64 flight is never held at them, as Godot's host flies a
+        map), a Mandelbrot floor's mapping following each (_loop_scale()); then the recenters of endless, sphere and
+        surface maps (recenter_endless())."""
         if on_map:
             self.scale(1.0, drone_camera, scale_camera=True, scale_lens_clip=True, bounded=False)
         self.recenter_endless()

@@ -1,17 +1,22 @@
 """Fly by the Core (flight_options.core_flight: experimental, off by default): the drone flown by the core's flight,
 the one Godot's host flies (the eternal_return_flight crate, the binding's Scene and Drone), in place of flight.py's own
 pose math and the physics' frame steps (physics.py). TODO.md section 9's thin caller (its c): scenes of plain
-objects, and sphere, surface and endless maps (fractals among them); with an Earth of 3D tiles or a Mandelbrot floor in
-the scene, a parented Drone, or Record on, the flight is the add-on's own, as before, and says so.
+objects, sphere, surface and endless maps (fractals among them), a Mandelbrot floor and an Earth of 3D tiles; with a
+parented Drone or Record on, the flight is the add-on's own, as before, and says so.
 
 On a map, the map's own moves stay the host's, as Godot's host keeps its maps' worlds: the core's Scene is made as a
 surface map's (its scene loop off: the map's world loops, not the scene's), and after each of its frames the add-on's
 own code decides the map's loops (flight.FlightFeatures.scale(): the drone's scale against the limits, the map's
 loop() or endless.scale_anchor()) and recenters (recenter_endless()), the drone's part of each given to the core's drone
 as a relabel (Drone.rescale(): relabel()), as the core repo's shadow probe (tools/core_shadow_probe.py) proved them
-tick by tick. The core measures the map through the add-on (Surroundings): a sphere's or surface map's center and the
-nearest point of its surface (always its surface, as the add-on measures it), an endless fractal's nearest shape, and
-the map's crossing of a step for stop at surface.
+tick by tick. A Mandelbrot floor is such a world too, whatever is selected (host_loops()): its mapping follows every
+loop (mandelbrot.loop(), from the add-on's own _loop_scale()), so the add-on loops, about the point below, and the
+core's drone is relabeled with it. The core measures the map through the add-on (Surroundings): a sphere's or surface
+map's center and the nearest point of its surface (always its surface, as the add-on measures it), an endless
+fractal's nearest shape, the map's crossing of a step for stop at surface, and an Earth of 3D tiles' floor over their
+ground (sphere.floor_move(), the core's floor hook), which the drone glides along; the tiles' valley level
+(sphere.follow_base()) is followed at the add-on's ticks. Off a map, the core keeps the add-on's scale limits, looping
+or not (held_limits()): Blender draws the drone in float32.
 
 What the core does, a frame at a time (flight.fly_core_frame(): its fixed 0.01 s steps, the pose shown between the last
 two at the frame's time): the physics, the brake, the scale and zoom controls, the camera control, lens clip, auto
@@ -40,6 +45,7 @@ from . import flight_settings
 from . import fractal
 from . import mandelbrot
 from . import physics
+from . import scaling_settings
 from . import sphere
 from . import surface
 
@@ -67,21 +73,13 @@ def wanted(scene):
 
 
 def unflyable(scene, drone_obj):
-    """Why the core can't fly this scene's flight yet (a sentence), or None if it can. Two maps keep hooks in the
-    flight that this stage leaves the add-on's: an Earth of 3D tiles (its floor over the ground, which the drone glides
-    along: sphere.floor_move(), moving it every tick) and a Mandelbrot floor (its mapping follows the drone's loops
-    about the point below: mandelbrot.loop())."""
+    """Why the core can't fly this scene's flight (a sentence), or None if it can"""
     if native() is None:
         return "the installed Eternal Return core has no flight for Blender yet (0.22.0 or later)"
     if drone_obj.parent is not None:
         return "the Drone is parented to another object"
     if scene.flight_options.record:
         return "Record (the flight's inputs) replays the add-on's own physics"
-    if mandelbrot.floor_object(scene) is not None:
-        return "the scene has a Mandelbrot floor"
-    for obj in scene.objects:
-        if sphere.is_sphere(obj) and sphere.setting(obj, "tiles"):
-            return f"{obj.name} is an Earth of 3D tiles"
     return None
 
 
@@ -90,6 +88,42 @@ def is_map(selected):
     core's Scene for it is a surface map's, its scene loop off, and the map's loops are the host's"""
     return isinstance(selected, bpy.types.Object) and (sphere.is_sphere(selected) or surface.is_surface(selected)
                                                       or endless.is_endless(selected))
+
+
+def host_loops(scene, selected):
+    """Whether the add-on loops the world under the drone, not the core: a map whose world loops selected (is_map()),
+    or, while the scene loops, anything selected over a Mandelbrot floor, whose mapping follows the drone's every loop,
+    about whatever point (mandelbrot.loop(), from flight.FlightFeatures._loop_scale(): the set isn't self-similar, so
+    only that keeps the view the same). The core's own loop would leave the floor behind. The core's Scene for it is a
+    surface map's, its scene loop off; the add-on's own code loops the drone at its scale's limits, the floor with it,
+    and relabels the core's drone alike (flight.rig_moved()), as Godot's host loops its Mandelbrot floor's world. Over
+    a floor that doesn't loop, the core holds the drone at the limits (held_limits()), nothing for the floor to follow."""
+    if is_map(selected):
+        return True
+    settings = scene.control_settings
+    return (selected is not None and settings.loop and settings.loop_factor > 1.0
+            and mandelbrot.floor_object(scene) is not None)
+
+
+def held_limits(control_settings, camera_scale):
+    """The scale's limits as the add-on keeps them on a scene of plain objects (flight.FlightFeatures.fly_tick() and
+    scale()), put into the core's settings (control_settings, the scene_settings() group, changed in place): min_scale
+    and max_scale within the add-on's own (scaling_settings.DEFAULT_MIN_SCALE and DEFAULT_MAX_SCALE), min_scale raised
+    with Maintain Ratio so the clip start stays at the default's share of it (camera_scale: the Drone_Camera's own
+    size), and the scene's loop on, by 1, where it doesn't loop. The core keeps the limits only where the scene loops
+    (a float64 host needs none) and holds the drone at them where it can't loop (by 1), as the add-on holds it. Without
+    them, the scale control held down for 10 s took the drone to 1.7e-8, its clip planes pinned at Blender's least
+    (1e-6, the clip end too by 15 s: nothing drawn) and its float32 matrix to a scale of 0 by 25 s, while the core's
+    float64 drone went on shrinking (2e-47 at 60 s)."""
+    least, most = scaling_settings.DEFAULT_MIN_SCALE, scaling_settings.DEFAULT_MAX_SCALE
+    min_scale = min(max(least, control_settings["min_scale"]), most)
+    max_scale = max(min(most, control_settings["max_scale"]), least)
+    rest = control_settings["default_clip_start"]
+    if control_settings["maintain_ratio"] and rest > 0.0 and camera_scale > 0.0 and min_scale < least / rest:
+        min_scale = max(min_scale, min_scale / camera_scale / rest)
+    control_settings["min_scale"], control_settings["max_scale"] = min_scale, max_scale
+    if not control_settings["loop"] or control_settings["loop_factor"] <= 1.0:
+        control_settings["loop"], control_settings["loop_factor"] = True, 1.0
 
 
 def stop():
@@ -161,14 +195,43 @@ class Surroundings:
     def crossing(self, a, b):
         """Stop at surface's crossing of a step from a to b by a map's surface, as flight.get_surface_crossing() has it
         (the signed distances of its ends, or None): a sphere's or surface map's always, an endless fractal's with auto
-        scale's Mesh setting. None for other objects, as before (a plain mesh's crossing isn't given the core yet)."""
+        scale's Mesh setting. None for other objects, as before (a plain mesh's crossing isn't given the core yet), and
+        for an Earth of 3D tiles with a floor over their ground, which floor() keeps the drone off instead (as
+        flight.stop_at_surface() has it)."""
         selected = self.selected
+        if self.tiles_floor():
+            return None
         if self.anchored is not None:
             return self.anchored.crossing(selected, np.array(a, dtype=np.float64), np.array(b, dtype=np.float64))
         if (isinstance(selected, bpy.types.Object) and fractal.is_fractal(selected)
                 and bpy.context.scene.control_settings.auto_scale_mesh):
             return fractal.crossing(selected, Vector(a), Vector(b))
         return None
+
+    def tiles_floor(self):
+        """Whether the selection is an Earth of 3D tiles with a floor over their ground (sphere.floor_of()) that keeps
+        the drone off it, with auto scale on, as flight.stop_at_surface() keeps it"""
+        selected = self.selected
+        return (self.anchored is sphere and sphere.floor_of(selected) > 0.0
+                and bpy.context.scene.control_settings.auto_scale)
+
+    def floor(self, p):
+        """The core's floor hook (each step, after its physics): an Earth of 3D tiles' floor over their ground, where
+        they're drawn (sphere.floor_move(): the least move out of it, which the drone glides along, up and down slopes
+        and along cliffs), as (a point, how near the drone may come to it), or None while the drone isn't in it. The
+        core keeps the drone that far off the point, along the line from it, and takes away its velocity into it: the
+        point is back along floor_move()'s move from where the move ends, twice the move's length, and the drone the
+        move's length from it, so it's put where floor_move() puts it (as Godot's host gives the core its Earth's)."""
+        if not self.tiles_floor():
+            return None
+        move = sphere.floor_move(self.selected, Vector(p))
+        if move is None:
+            return None
+        move = np.array(move, dtype=np.float64)
+        far = float(np.linalg.norm(move))
+        if not far > 0.0 or not math.isfinite(far):
+            return None
+        return tuple((np.array(p, dtype=np.float64) - move).tolist()), 2.0 * far
 
 
 class CoreDrone:
@@ -180,6 +243,7 @@ class CoreDrone:
     def __init__(self, module, features, drone_obj, drone_camera, camera_matrix, now):
         self.native = module
         self.features = features
+        self.drone_camera = drone_camera
         scene = bpy.context.scene
         # The controller's raw axes as the last tick read them (none yet: at rest), the frame flown last and when, and
         # the error last said (flight.fly_core_frame(), flight.FlightFeatures.core_tick())
@@ -249,7 +313,11 @@ class CoreDrone:
             return self.scene
         self.stale, self.unchecked, self.surface = False, 0, surface
         scene = bpy.context.scene
-        settings = json.dumps(flight_settings.scene_settings())
+        settings = flight_settings.scene_settings()
+        if not surface:
+            # (Blender draws the drone in float32, its clip planes no nearer than 1e-6: the add-on's limits kept)
+            held_limits(settings["control_settings"], min(self.drone_camera.scale))
+        settings = json.dumps(settings)
         offset = tuple(scene.drone_rig.world_offset)
         key = (settings, offset, surface)
         if key == self.key:
