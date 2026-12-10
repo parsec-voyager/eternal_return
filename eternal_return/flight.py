@@ -269,7 +269,10 @@ def fly_core_frame(scene):
     selected = selected_obj if selected_obj_bool else None
     # (a map whose world loops, or a Mandelbrot floor's world: the add-on's own loops, not the core's)
     on_map = core_flight.host_loops(scene, selected)
-    flown.frame(flown.axes, dt, core_flight.Surroundings(flown.features, selected, anchored_map(selected)), on_map)
+    # (held at the add-on's limits where the host can't loop it now)
+    hold = flown.features.core_held_limits(selected) if on_map else None
+    flown.frame(flown.axes, dt, core_flight.Surroundings(flown.features, selected, anchored_map(selected)), on_map,
+                hold)
     flown.write(drone_obj, drone_camera)
     # The maps' own moves, the host's, the drone's part of them relabeling the core's drone (rig_moved()), before the
     # frame is drawn: no frame shows the drone past a loop the map hasn't made yet
@@ -598,6 +601,45 @@ class FlightFeatures:
         if on_map:
             self.scale(1.0, drone_camera, scale_camera=True, scale_lens_clip=True, bounded=False)
         self.recenter_endless()
+
+    def core_held_limits(self, selected):
+        """Flown by the core on a map whose world loops (core_flight.host_loops()), before each of its frames: where
+        the host can't loop the drone now, the limits the add-on's own flight holds it at there (scale()), for the
+        core to hold it at (core_flight.CoreDrone.flight()): (the least scale, or None where a dive loops; the most,
+        or None where a climb loops), or None for neither. Held at both with Loop off; at the least where a sphere
+        with 3D tiles has no detail deeper (its loop_factor() 1) or the surface is out of sight (surface_out_of_sight(),
+        measured only within a loop of the least scale: it only matters there, and it's a measure of the map a frame);
+        at the most where a sphere or surface map can't climb, and at its top, where the drone grows freely past
+        max_scale, at the add-on's own most (DEFAULT_MAX_SCALE). Without them the core's float64 drone, never held on
+        a map, scaled on past Blender's float32."""
+        settings = bpy.context.scene.control_settings
+        loop_factor = settings.loop_factor
+        anchored = anchored_map(selected) if isinstance(selected, bpy.types.Object) else None
+        if not (settings.loop and loop_factor > 1.0 and selected is not None):
+            least, most = min_scale, self._max_scale
+        elif anchored is None:
+            # An endless map, or anything over a Mandelbrot floor: it loops at any scale, both ways
+            return None
+        else:
+            least = most = None
+            if anchored.loop_factor(selected, loop_factor) == 1.0:
+                least = min_scale
+            elif min(drone_obj.scale) < self.least_drone_scale() * loop_factor and self.surface_out_of_sight():
+                least = min_scale
+            if anchored.loop_factor(selected, 1.0 / loop_factor) == 1.0:
+                most = self._max_scale
+        if anchored is not None and anchored.at_top(selected):
+            most = scaling_settings.DEFAULT_MAX_SCALE
+        return None if least is None and most is None else (least, most)
+
+    def least_drone_scale(self):
+        """The least scale the drone is held at (scale()): min_scale, raised with Maintain Ratio so the clip start
+        stays at the default's share of it at the Drone_Camera's own size"""
+        default_clip_start = bpy.context.scene.control_settings.default_clip_start
+        if (bpy.context.scene.control_settings.maintain_ratio
+                and min_scale < scaling_settings.DEFAULT_MIN_SCALE / default_clip_start):
+            return max(min_scale, min_scale / min(drone_camera.scale) / default_clip_start)
+        return min_scale
 
 
     def fit_scale_range(self):
@@ -1448,12 +1490,7 @@ class FlightFeatures:
         min_drone = min(drone_obj.scale)
         max_drone = max(drone_obj.scale)
 
-        maintain_ratio = bpy.context.scene.control_settings.maintain_ratio
-        default_clip_start = bpy.context.scene.control_settings.default_clip_start
-        if maintain_ratio and min_scale < scaling_settings.DEFAULT_MIN_SCALE / default_clip_start:
-            min_drone_scale = max(min_scale, min_scale / min(drone_camera.scale) / default_clip_start)
-        else:
-            min_drone_scale = min_scale
+        min_drone_scale = self.least_drone_scale()
 
         below_min = min_drone * scale_factor < min_drone_scale
         above_max = max_drone * scale_factor > self._max_scale
@@ -1505,9 +1542,8 @@ class FlightFeatures:
                 return self.scale(scale_factor, scale_origin, scale_camera, scale_lens_clip, bounded, allow_loop=False)
 
             if flown:
-                # Flown by the core (core_map_moves()), the host only loops: a float64 flight needs no limits of its
-                # own (the core's Drone keeps none on a map whose world loops, as Godot's host flies one), so neither a
-                # map's top (where the drone grows freely) nor one that can't loop now holds it
+                # Flown by the core (core_map_moves()), the host only loops: where it can't loop now (and at a map's
+                # top), the core holds the drone at these same limits itself (core_held_limits())
                 return 1.0
 
             requested_scale_factor = scale_factor

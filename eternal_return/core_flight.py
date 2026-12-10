@@ -16,7 +16,10 @@ map's center and the nearest point of its surface (always its surface, as the ad
 fractal's nearest shape, the map's crossing of a step for stop at surface, and an Earth of 3D tiles' floor over their
 ground (sphere.floor_move(), the core's floor hook), which the drone glides along; the tiles' valley level
 (sphere.follow_base()) is followed at the add-on's ticks. Off a map, the core keeps the add-on's scale limits, looping
-or not (held_limits(), the Scene's hold_limits): Blender draws the drone in float32.
+or not (held_limits(), the Scene's hold_limits): Blender draws the drone in float32. On a map, so does it where the
+host can't loop the drone now, as the add-on's own flight holds it there (flight.FlightFeatures.core_held_limits():
+Loop off, a sphere's or surface map's top, 3D tiles past their detail, the surface out of sight), its Scene then made as
+a scene's with those limits held (CoreDrone.flight()).
 
 What the core does, a frame at a time (flight.fly_core_frame(): its fixed 0.01 s steps, the pose shown between the last
 two at the frame's time): the physics, the brake, the scale and zoom controls, the camera control, lens clip, auto
@@ -56,6 +59,9 @@ NATIVE = None
 
 # The core's drone flying this flight (a CoreDrone), else None: flight.py leaves the flight to it while there is one
 current = None
+
+# A scale limit the core never reaches (JSON has no infinity): a map's side the host loops at, not held (flight())
+UNBOUNDED = 1e300
 
 # How often (frames) the scene's settings are looked at for the panel's changes, between a selection's (0.1 s at 60
 # fps): writing them out to compare takes 0.4 ms, most of a frame's flight by the core
@@ -289,8 +295,10 @@ class CoreDrone:
         # changed, and with it its config), and how many frames since they were last looked at (flight())
         self.stale = True
         self.unchecked = 0
-        # Whether the flight was made for a map whose world loops (is_map(): the selection's, at the frames)
+        # Whether the flight was made for a map whose world loops (is_map(): the selection's, at the frames), and the
+        # limits it holds the drone at there, where the host can't loop it now (flight())
         self.surface = False
+        self.hold = None
         self.flight(False)
         if self.scene is None:
             return
@@ -310,12 +318,20 @@ class CoreDrone:
         self.camera_matrix = camera_matrix.copy()
         self.shown = None
 
-    def flight(self, surface):
+    def flight(self, surface, hold=None):
         """The core's Scene for the scene's settings as they are now, made again when they've changed (Keep Drone at
         Origin's offset among them: a wrap's pivot is in the scene's first coordinates), and with surface, a map whose
         world loops selected (is_map()): a surface map's flight, the scene's loop off. Looked at when they're stale (a
-        new selection's config) or surface changed, else every SETTINGS_EVERY frames, for the panel's changes. A change
-        the core can't fly (a setting out of its range) keeps the last Scene, and says why (error).
+        new selection's config) or surface or hold changed, else every SETTINGS_EVERY frames, for the panel's changes.
+        A change the core can't fly (a setting out of its range) keeps the last Scene, and says why (error).
+
+        hold, on such a map, is where the host can't loop it now (flight.FlightFeatures.core_held_limits(): Loop off,
+        a sphere's globe, 3D tiles past their detail, the surface out of sight): (the least scale the add-on's own
+        flight holds the drone at, the most), each None where the host loops instead, or None for neither. The core's
+        Live keeps no limits on a surface map (its loops at them are the host's), so there the Scene is made as a
+        scene's, its loop off and its limits held (hold_limits), a side the host loops at left unbounded (0, or
+        UNBOUNDED). Without it, Loop turned off on sphere_cube with the scale control held down, the add-on's drone held
+        at the config's 0.125, the core's went on shrinking (2e-4 at 4 s, 1.6e-7 at 8 s), past Blender's float32.
 
         Camera Tilt is looked at every frame (a float read): the rig's tilt driver turns the camera Blender draws at
         the frame's evaluation, and the add-on's own flight reads it from there (flight.get_camera_matrix()), so the
@@ -323,25 +339,39 @@ class CoreDrone:
         self.unchecked += 1
         scene = bpy.context.scene
         tilt = scene.drone_physics.camera_tilt
-        if not self.stale and self.unchecked < SETTINGS_EVERY and surface == self.surface and tilt == self.tilt:
+        if (not self.stale and self.unchecked < SETTINGS_EVERY and surface == self.surface and hold == self.hold
+                and tilt == self.tilt):
             return self.scene
-        self.stale, self.unchecked, self.surface = False, 0, surface
+        self.stale, self.unchecked, self.surface, self.hold = False, 0, surface, hold
         if tilt != self.tilt:
             # (The tilt is in the settings too, so the key below changes with it: the Scene is made with this rig)
             self.tilt, self.on_drone = tilt, self.tilted(tilt)
             self.rig["camera"] = list(self.on_drone)
         settings = flight_settings.scene_settings()
-        if not surface:
+        control_settings = settings["control_settings"]
+        held = not surface or hold is not None
+        if surface and held:
+            # (The host's loops, not the core's; the limits the add-on holds the drone at, max_scale's in place of the
+            # setting's at a map's top)
+            least, most = hold
+            control_settings["loop"] = False
+            control_settings["min_scale"] = control_settings["min_scale"] if least is None else least
+            control_settings["max_scale"] = control_settings["max_scale"] if most is None else most
+        if held:
             # (Blender draws the drone in float32, its clip planes no nearer than 1e-6: the add-on's limits kept)
-            held_limits(settings["control_settings"], min(self.drone_camera.scale))
+            held_limits(control_settings, min(self.drone_camera.scale))
+        if surface and held:
+            control_settings["min_scale"] = 0.0 if least is None else control_settings["min_scale"]
+            control_settings["max_scale"] = UNBOUNDED if most is None else control_settings["max_scale"]
         settings = json.dumps(settings)
         offset = tuple(scene.drone_rig.world_offset)
+        surface = surface and not held
         key = (settings, offset, surface)
         if key == self.key:
             return self.scene
         self.key = key
         made = self.native.Scene(settings, json.dumps(self.rig), json.dumps({"world_offset": list(offset)}), surface,
-                                 hold_limits=not surface)
+                                 hold_limits=held)
         if made.error is not None:
             self.error = made.error
             return self.scene
@@ -361,10 +391,10 @@ class CoreDrone:
         half = 0.5 * (tilt - measured_at)
         return quaternion_multiply(on_drone, (math.cos(half), math.sin(half), 0.0, 0.0))
 
-    def frame(self, axes, dt, surroundings, surface):
+    def frame(self, axes, dt, surroundings, surface, hold=None):
         """A frame of dt seconds flown by the controller's raw axes, the selection measured through surroundings; with
-        surface, a map whose world loops selected (flight())"""
-        scene = self.flight(surface)
+        surface, a map whose world loops selected, held at hold's limits where the host can't loop it (flight())"""
+        scene = self.flight(surface, hold)
         self.drone.frame(scene, [float(a) for a in axes], {}, dt, surroundings)
         self.shown = json.loads(self.drone.state())
 
