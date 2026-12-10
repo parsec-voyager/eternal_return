@@ -5,7 +5,8 @@ core (tools/probes/core_flight.py turns it on), and compared frame by frame: the
 share of its distance from the target), the drone's scale and the clip planes. They don't match to the bit: the
 add-on's physics steps a frame at a time (1/60 s), the core's a tick at a time (0.01 s). Flown by the core, the probe
 also checks the rig Blender draws shows the core's pose. Some are flown again with Camera Tilt changed mid-flight
-(TILTED: tools/probes/tilt_change.py), the core's flight to follow it as the add-on's does.
+(TILTED: tools/probes/tilt_change.py), the core's flight to follow it as the add-on's does, and some flown longer
+with other settings (LONGER: the scale held at its least without a loop).
 
 With --baseline <repo>, the add-on's flight is also flown by another checkout's add-on (the commit before, say) and
 compared to this one's with the switch off: they must match exactly.
@@ -73,6 +74,12 @@ MAPS = {
 # about the camera's Z, which the tilt turns: a flight by the core that kept the camera's old turn on the drone orbits
 # off the add-on's, and looks the old way.
 TILTED = {"orbit_yaw_tilted": ("orbit_yaw", 1.0)}
+
+# Recorded scenarios flown again longer with other settings, name: (the scenario, its settings in place of its own, its
+# duration). The scale control held down for 20 s, the scene not looping: Blender draws the drone in float32, so both
+# flights hold it at the add-on's least scale (scaling_settings.DEFAULT_MIN_SCALE); the core's float64 flight, not
+# held, shrank on past it (its float32 matrix a scale of 0 by 25 s: core_flight.held_limits()).
+LONGER = {"scale_down_held": ("scale_loop", {"loop": False}, 20.0)}
 
 
 def scenarios():
@@ -235,6 +242,8 @@ def main():
     runs = [(name, scenario, ()) for name, scenario in all_scenarios.items()]
     runs += [(name, all_scenarios[base][:3] + (duration,) + all_scenarios[base][4:], ("tilt_change",))
              for name, (base, duration) in TILTED.items()]
+    runs += [(name, all_scenarios[base][:1] + (settings, all_scenarios[base][2], duration) + all_scenarios[base][4:], ())
+             for name, (base, settings, duration) in LONGER.items()]
     for name, (_description, settings, sticks, duration, axes), probes in runs:
         if args.only and name not in args.only:
             continue

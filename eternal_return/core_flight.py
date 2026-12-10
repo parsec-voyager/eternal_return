@@ -16,7 +16,7 @@ map's center and the nearest point of its surface (always its surface, as the ad
 fractal's nearest shape, the map's crossing of a step for stop at surface, and an Earth of 3D tiles' floor over their
 ground (sphere.floor_move(), the core's floor hook), which the drone glides along; the tiles' valley level
 (sphere.follow_base()) is followed at the add-on's ticks. Off a map, the core keeps the add-on's scale limits, looping
-or not (held_limits()): Blender draws the drone in float32.
+or not (held_limits(), the Scene's hold_limits): Blender draws the drone in float32.
 
 What the core does, a frame at a time (flight.fly_core_frame(): its fixed 0.01 s steps, the pose shown between the last
 two at the frame's time): the physics, the brake, the scale and zoom controls, the camera control, lens clip, auto
@@ -62,9 +62,11 @@ SETTINGS_EVERY = 6
 
 
 def native():
-    """The core's binding with the flight in it (Scene, Drone), or None if the installed core is older than that"""
+    """The core's binding with the flight in it (Scene, Drone) and a float32 host's held limits (Scene's
+    hold_limits, 0.23.0), or None if the installed core is older than that"""
     module = NATIVE if NATIVE is not None else getattr(physics.core, "_native", None)
-    return module if module is not None and hasattr(module, "Scene") and hasattr(module, "Drone") else None
+    return (module if module is not None and hasattr(module, "Drone")
+            and hasattr(getattr(module, "Scene", None), "hold_limits") else None)
 
 
 def wanted(scene):
@@ -75,7 +77,7 @@ def wanted(scene):
 def unflyable(scene, drone_obj):
     """Why the core can't fly this scene's flight (a sentence), or None if it can"""
     if native() is None:
-        return "the installed Eternal Return core has no flight for Blender yet (0.22.0 or later)"
+        return "the installed Eternal Return core has no flight for Blender yet (0.23.0 or later)"
     if drone_obj.parent is not None:
         return "the Drone is parented to another object"
     if scene.flight_options.record:
@@ -110,11 +112,11 @@ def held_limits(control_settings, camera_scale):
     scale()), put into the core's settings (control_settings, the scene_settings() group, changed in place): min_scale
     and max_scale within the add-on's own (scaling_settings.DEFAULT_MIN_SCALE and DEFAULT_MAX_SCALE), min_scale raised
     with Maintain Ratio so the clip start stays at the default's share of it (camera_scale: the Drone_Camera's own
-    size), and the scene's loop on, by 1, where it doesn't loop. The core keeps the limits only where the scene loops
-    (a float64 host needs none) and holds the drone at them where it can't loop (by 1), as the add-on holds it. Without
-    them, the scale control held down for 10 s took the drone to 1.7e-8, its clip planes pinned at Blender's least
-    (1e-6, the clip end too by 15 s: nothing drawn) and its float32 matrix to a scale of 0 by 25 s, while the core's
-    float64 drone went on shrinking (2e-47 at 60 s)."""
+    size). The core's Scene is made to hold the drone at them where the scene doesn't loop (Scene(hold_limits=True):
+    a float64 host needs no limits there, so the core keeps none by default), as the add-on holds it. Without them, the
+    scale control held down for 10 s took the drone to 1.7e-8, its clip planes pinned at Blender's least (1e-6, the
+    clip end too by 15 s: nothing drawn) and its float32 matrix to a scale of 0 by 25 s, while the core's float64 drone
+    went on shrinking (2e-47 at 60 s)."""
     least, most = scaling_settings.DEFAULT_MIN_SCALE, scaling_settings.DEFAULT_MAX_SCALE
     min_scale = min(max(least, control_settings["min_scale"]), most)
     max_scale = max(min(most, control_settings["max_scale"]), least)
@@ -122,8 +124,6 @@ def held_limits(control_settings, camera_scale):
     if control_settings["maintain_ratio"] and rest > 0.0 and camera_scale > 0.0 and min_scale < least / rest:
         min_scale = max(min_scale, min_scale / camera_scale / rest)
     control_settings["min_scale"], control_settings["max_scale"] = min_scale, max_scale
-    if not control_settings["loop"] or control_settings["loop_factor"] <= 1.0:
-        control_settings["loop"], control_settings["loop_factor"] = True, 1.0
 
 
 def stop():
@@ -335,7 +335,8 @@ class CoreDrone:
         if key == self.key:
             return self.scene
         self.key = key
-        made = self.native.Scene(settings, json.dumps(self.rig), json.dumps({"world_offset": list(offset)}), surface)
+        made = self.native.Scene(settings, json.dumps(self.rig), json.dumps({"world_offset": list(offset)}), surface,
+                                 hold_limits=not surface)
         if made.error is not None:
             self.error = made.error
             return self.scene
