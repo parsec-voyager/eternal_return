@@ -520,9 +520,14 @@ class FlightFeatures:
         self.drone_ui(context, controller_axes)
         self.click(context)
         self.select_nearest()
+        previous = selected_obj
         selected_obj = self.get_selected_object()
         selected_obj_bool = selected_obj and not self.is_drone_part(selected_obj)
         flown.axes = list(controller_axes)
+        # A new selection has had its scaling config applied (or default_config, let go): the core's flight is made
+        # from the settings again at its next frame
+        if selected_obj != previous:
+            flown.stale = True
 
         # (The scene's settings are made into the core's flight at its frames: a change it can't fly is said here)
         if flown.error is not None and flown.error != flown.error_said:

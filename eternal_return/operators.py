@@ -55,8 +55,9 @@ class FlightOptions(bpy.types.PropertyGroup):
     core_flight: bpy.props.BoolProperty(
         name="Fly by the Core",
         description="Experimental: fly the drone by the Eternal Return core's flight, the one the Godot host flies, "
-                    "instead of the add-on's own. Scenes of plain objects only: with a sphere, surface, endless or "
-                    "Mandelbrot map, or Record on, the drone flies by the add-on as before", default=False)
+                    "instead of the add-on's own, from the next flight on. Scenes of plain objects only: with a sphere, "
+                    "surface, endless or Mandelbrot map, or Record on, the drone flies by the add-on as before",
+        default=False)
 
 
 # The settings groups, by the scene attribute each is kept under

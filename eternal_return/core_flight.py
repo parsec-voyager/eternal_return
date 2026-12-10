@@ -40,6 +40,10 @@ NATIVE = None
 # The core's drone flying this flight (a CoreDrone), else None: flight.py leaves the flight to it while there is one
 current = None
 
+# How often (frames) the scene's settings are looked at for the panel's changes, between a selection's (0.1 s at 60
+# fps): writing them out to compare takes 0.4 ms, most of a frame's flight by the core
+SETTINGS_EVERY = 6
+
 
 def native():
     """The core's binding with the flight in it (Scene, Drone), or None if the installed core is older than that"""
@@ -114,7 +118,7 @@ class Surroundings:
         if selected is None:
             return None
         if isinstance(selected, Vector):
-            # A point (the Click Override's), its own nearest point
+            # A point selected in an object's place (the add-on's measures take one too): its own nearest point
             return (tuple(selected), tuple(selected), False, (1.0, 0.0, 0.0, 0.0), 0)
         world = selected.matrix_world
         nearest = None
@@ -165,6 +169,10 @@ class CoreDrone:
         self.key = None
         self.scene = None
         self.error = None
+        # Whether the settings may have changed since the core's flight was made from them (stale: the tick's selection
+        # changed, and with it its config), and how many frames since they were last looked at (flight())
+        self.stale = True
+        self.unchecked = 0
         self.flight()
         if self.scene is None:
             return
@@ -186,8 +194,13 @@ class CoreDrone:
 
     def flight(self):
         """The core's Scene for the scene's settings as they are now, made again when they've changed (Keep Drone at
-        Origin's offset among them: a wrap's pivot is in the scene's first coordinates). A change the core can't fly
+        Origin's offset among them: a wrap's pivot is in the scene's first coordinates). Looked at when they're stale (a
+        new selection's config), else every SETTINGS_EVERY frames, for the panel's changes. A change the core can't fly
         (a setting out of its range) keeps the last Scene, and says why (error)."""
+        self.unchecked += 1
+        if not self.stale and self.unchecked < SETTINGS_EVERY:
+            return self.scene
+        self.stale, self.unchecked = False, 0
         scene = bpy.context.scene
         settings = json.dumps(flight_settings.scene_settings())
         offset = tuple(scene.drone_rig.world_offset)
@@ -215,6 +228,7 @@ class CoreDrone:
         self.drone.rescale(1.0, tuple(-x for x in shift))
         self.shown = json.loads(self.drone.state())
         self.camera_matrix.translation -= Vector(shift)
+        self.stale = True
 
     def write(self, drone_obj, drone_camera):
         """The drone as the core shows it now (between its last two steps) put on the rig: the Drone object, the
