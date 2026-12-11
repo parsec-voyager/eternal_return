@@ -13,7 +13,8 @@ Python walk can't cross to (below.rs: the vertex fix): there the core's point ma
 further. And past 2^32 cells across a face on such a chart, where the core searches a point found from far off
 (2^20 cells: a search of every face's start) again from the level's point nearest it (a float holds a height only so
 far from its base): there the base is the core's own, by the foot, and the face and the height (to 1e-6) must be the
-Python's, whose foot is the coarser. Also how long each way took. PASS or FAIL at the end.
+Python's, whose foot is the coarser. And from a start far from the point, where the core (0.27.0) searches every
+face and the Python walks from the start: there the core's point must be no further than the Python's. Also how long each way took. PASS or FAIL at the end.
 
 On a smooth chart the Python walk asks the core's chart for each face's nearest point too (SmoothChart.nearest()), so
 there what's held to the Python is the walk across faces and the search of every face; on a flat one, all of it.
@@ -37,6 +38,8 @@ TOLERANCE = 1e-9
 CORNER_BITS = 32
 # The core's below::REBASE_CELLS: a point found from further off is searched again from the level's point nearest it
 REBASE_CELLS = 2.0 ** 20
+# The core's below::GLOBAL_BITS: under this many bits of cells across a face it searches every face from a far start
+GLOBAL_BITS = 40
 
 
 def main():
@@ -88,7 +91,7 @@ def main():
                 offset = np.array([rng.gauss(0.0, 1.0) for _ in range(3)])
                 points.append((offset / np.linalg.norm(offset) * units * world.rho, None))
             cases.append((world, points))
-        seconds, count, bad, fixed, rebased = [0.0, 0.0], 0, 0, 0, 0
+        seconds, count, bad, fixed, rebased, searched = [0.0, 0.0], 0, 0, 0, 0, 0
         for world, points in cases:
             for p, start in points:
                 found = []
@@ -119,6 +122,16 @@ def main():
                                 and abs(a.height - b.height) <= 1e-6 * max(abs(b.height), 1.0)):
                             rebased += 1
                             continue
+                        # (from a start far from the point the core searches every face, where the Python walks from
+                        # the start a side at a time, 12 at most, and may end on the way: the core's the nearer, or as
+                        # near on another face)
+                        if (start is not None and not by_corner(world, b) and world.N.bit_length() <= GLOBAL_BITS
+                                and nearer >= -TOLERANCE * max(squared_distance(b), 1.0)):
+                            searched += 1
+                            if searched <= 3:
+                                print(f"    FROM A FAR START n {world.n} p {np.round(p, 6)} start {start}: face {a.face} {a.base} "
+                                      f"against {b.face} {b.base}, the core's {nearer:.3g} square units nearer")
+                            continue
                         if by_corner(world, b) and nearer >= -TOLERANCE * max(squared_distance(b), 1.0):
                             fixed += 1
                             if fixed <= 6:
@@ -139,8 +152,9 @@ def main():
                     failed += 1
                     if bad <= 6:
                         print(f"    DIFFERENT n {world.n} p {np.round(p, 6)} start {start}: " + "; ".join(problems[:3]))
-        print(f"{os.path.basename(folder.rstrip('/'))}: {count - bad - fixed - rebased} of {count} the same, {fixed} the "
-              f"core's nearer by a corner, {rebased} the core's from by the foot | core {1e3 * seconds[0]:.1f} ms, "
+        print(f"{os.path.basename(folder.rstrip('/'))}: {count - bad - fixed - rebased - searched} of {count} the same, {fixed} "
+              f"the core's nearer by a corner, {rebased} the core's from by the foot, {searched} the core's nearer from a far "
+              f"start | core {1e3 * seconds[0]:.1f} ms, "
               f"Python {1e3 * seconds[1]:.1f} ms")
     print("PASS" if not failed else f"FAIL ({failed} different)")
     return 1 if failed else 0

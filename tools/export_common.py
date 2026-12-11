@@ -96,7 +96,9 @@ def sky(frame):
         radius, edge = math.radians(solid_sky.SUN_RADIUS), math.radians(solid_sky.SUN_EDGE)
         out["sun"] = {"direction": list(direction.normalized()), "color": [float(c) for c in sun.data.color],
                       "whole": math.cos(radius - edge), "starts": math.cos(radius + edge),
-                      "brightness": float(solid_sky.SUN_BRIGHTNESS), "glow": [list(g) for g in solid_sky.GLOW]}
+                      "brightness": float(solid_sky.SUN_BRIGHTNESS), "glow": [list(g) for g in solid_sky.GLOW],
+                      # (how much it lights the surfaces: the Rendered look's sun term, tools/fog_look.py)
+                      "light": float(scene.get("sun_light", 0.5))}
     return out
 
 
