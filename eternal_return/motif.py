@@ -117,11 +117,16 @@ class Pieces(Motif):
     def __init__(self, pieces, outline=0.0, cores=False, strips=()):
         super().__init__()
         self.outline, self.cores, self.strips = outline, cores, set(strips)
+        # The paints as the whole design has them, its strips' too, whether they're drawn here or not: the cores alone
+        # are drawn in one build with the outlined pieces (a level's far cells and its near ones), their faces colored
+        # by paint from the one table. Numbered among the cores only, a far cell's "diamond" was the near cells'
+        # "square_border": the strapwork's diamonds were the palette's color far off and their own near, changing as a
+        # level was built again round the drone (11 December 2026).
+        self.paint_names = list(dict.fromkeys(paint for _polygon, paint in pieces))
         if self.strips:
             # A motif that draws its own outlines (the pieces painted strips: the triangle motif's bands' borders)
             # isn't outlined again, and with cores its strips are left out
             pieces = [(polygon, paint) for polygon, paint in pieces if not (cores and paint in self.strips)]
-        self.paint_names = list(dict.fromkeys(paint for _polygon, paint in pieces))
         for kind, region in enumerate(CELLS):
             self.lay_out(kind, *self.cut(pieces, [np.array(c, dtype=float) for c in region]))
 
