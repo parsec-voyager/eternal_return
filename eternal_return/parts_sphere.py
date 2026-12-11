@@ -434,6 +434,10 @@ class SphereLattice:
     def world(self, obj):
         return sphere.world_of(obj)
 
+    def bends(self, obj):
+        """Whether the floor bends between a level's lattice points, and the edge pieces with it (parts.floor_bends())"""
+        return True
+
     def unit_level(self, world):
         """A level whose cells are about a unit at the anchor (parts.wanted_levels() works out from it)"""
         return world.n + world.level_shift

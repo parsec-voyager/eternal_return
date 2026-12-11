@@ -2821,6 +2821,10 @@ class MeshLattice:
     def world(self, obj):
         return world_of(obj)
 
+    def bends(self, obj):
+        """parts.floor_bends(): a smooth chart's floor does, a flat-faced mesh's doesn't"""
+        return not world_of(obj).topology.chart.flat_cells
+
     def unit_level(self, world):
         return world.n + world.level_shift
 

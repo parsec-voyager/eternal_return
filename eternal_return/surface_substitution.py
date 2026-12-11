@@ -1737,6 +1737,12 @@ def outermost(flat):
 # pieces were cut for that distance, and nearer, their sag grew past the push between layers, so a coarse bar poked
 # up through finer levels until its next build (harness dive on the icosphere: 4.5% of pixels at once)
 SPLIT_FOLLOW = 0.7
+# How much of a floor build's wait a level's rebuilds are led by in a dive (the core's settle::Tunables::dive_lead): a
+# level is due again, and built, by the drone's height when the build lands. Its bars get their outlines once the drone
+# is near enough to see them, and are cut finer as it comes lower; asked for only once the drone was that low, each
+# build landed a wait late for as long as a dive went on, a level's outlines coming in all at once (the Godot host's
+# smooth knot at three heights a second: 17 to 29 such changes of 1 to 2% of the picture in 20 s, 12 to 16 led)
+DIVE_LEAD = 1.0
 # ... and its bars are cut for a drone this much lower than it is: diving, a level cut for the drone's height was due
 # again at every 30% of it, most of a dive's builds (532 of 790 on the Penrose sphere), and cut for half
 # of it, each holds three times as far down
@@ -2738,7 +2744,7 @@ class FloorTick:
                 self.settings["fade"], self.min_bar_px, cost("floor coarse"), cost("floor plain"))
         tunables = (FADE_STEPS, substitution.FADE_STEPS, FADE_HOLD, INK, URGENT_SHARE, schedule.REFRESH,
                     schedule.VIEW_REACH, schedule.URGENCY_TIME, BUILD_SLACK, schedule.OVERBUILT, SPLIT_FOLLOW,
-                    WRITE_FACES)
+                    WRITE_FACES, DIVE_LEAD)
         record = functools.partial(given_record, self.world, self.text)
         return (tick, tunables, [(d, level_obj is not None, record(r)) for d, (level_obj, r) in st.drawn.items()],
                 [(d, record(built[1])) for d, built in st.ready.items()], list(st.jobs))
@@ -2851,9 +2857,12 @@ class FloorTick:
         and now with wait, else on a worker thread at priority, urgent or not. Its tiles, as far as a coarse level's
         box reaches (its corners), kept for the 3D parts' builds too."""
         want_tiles(self.st, "floor", d, self.world, center, reach * (BOX_CORNER if coarse else 1.0), self.now)
+        # (on a worker thread: for the drone's height when the build lands, as its camera is where the drone is then,
+        # DIVE_LEAD)
+        sinking = 0.0 if wait else max(0.0, -self.st.motion.descent) * self.floor_wait * DIVE_LEAD
         build_level(self.obj, self.world, self.faces, self.st, self.motifs, d, shown, coarse, self.foot, center, reach,
-                    self.text, self.camera_soon, self.outline_within(d), self.height, self.below, wait=wait,
-                    priority=priority, urgent=urgent)
+                    self.text, self.camera_soon, self.outline_within(d), self.height * math.exp(-sinking), self.below,
+                    wait=wait, priority=priority, urgent=urgent)
 
     def finish(self, wanted, covered):
         """After the tick's writes and builds (wanted: (d, shown, coarse), finest first; covered: a coarse level's bar

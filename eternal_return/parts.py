@@ -118,6 +118,7 @@ import itertools
 import json
 import math
 import time
+import types
 import traceback
 
 import numpy as np
@@ -145,6 +146,9 @@ VERSION = 2                          # 2: instanced by a "frame" matrix (was "ro
 MODIFIER = "Parts"
 MATERIAL = "_ER_Parts"
 KINDS = ("vertex", "edge")
+# The pieces' meshes for each level color (references()): the vertex piece, the edge piece, and the edge piece's two
+# halves, which a bent one is drawn as (write_level())
+REFS = 4
 
 DEFAULTS = {"first_level": 3, "build": 11.0, "ahead": 32.0, "margin": 3.0, "fade": [4.0, 8.0], "fine": 32.0,
             "exact_from": 8192.0, "window": 1.25,
@@ -247,9 +251,55 @@ def smoothstep(a, b, x):
 
 # ----- the pieces' meshes, and the node group that instances them -----
 
+# What a map whose edge pieces bend with its floor has at the end of its pieces' stamp
+BENT = " bent"
+
+
+def floor_bends(obj):
+    """Whether a map's floor bends between its lattice points (a sphere's, a smooth surface's: not a flat-faced
+    mesh's), and its edge pieces with it (LaidOut.lay_out())"""
+    return bool(lattice_of(obj).bends(obj))
+
+
+def halves(corners, sizes, colors, at=0.5):
+    """A piece's faces (each face's own corners in a row, corners a face, a color a face) as its two halves along its
+    x, cut at `at`: each face across the cut split there, as the core splits a bent giant piece's (pieces.rs's
+    split()), so a bent piece drawn as its two halves (write_level()) and as a giant one are the same faces. As two
+    (corners, sizes, colors)."""
+    found = [([np.zeros((0, 3))], [], [np.zeros((0, 4))]) for _half in range(2)]
+    start = 0
+    for size, color in zip(sizes, colors):
+        face = corners[start:start + size]
+        start += size
+        x = face[:, 0]
+        if (x < at).any() and (x > at).any():
+            parts = ([], [])
+            previous = face[-1]
+            for corner in face:
+                if (corner[0] <= at) != (previous[0] <= at):
+                    crossing = previous + (corner - previous) * (at - previous[0]) / (corner[0] - previous[0])
+                    crossing[0] = at
+                    parts[0].append(crossing)
+                    parts[1].append(crossing)
+                parts[0 if corner[0] <= at else 1].append(corner)
+                previous = corner
+        else:
+            parts = (face, ()) if (x <= at).all() else ((), face)
+        for (half_corners, half_sizes, half_colors), part in zip(found, parts):
+            # (a corner on the cut itself is its own crossing: the one corner twice in a row, which Blender can't
+            # fill a face that isn't convex with, an arch's cap: it filled the arch's opening instead)
+            part = [corner for k, corner in enumerate(part) if not np.array_equal(corner, part[k - 1])]
+            if len(part) >= 3:
+                half_corners.append(np.asarray(part, dtype=float))
+                half_sizes.append(len(part))
+                half_colors.append(np.asarray(color, dtype=float)[None])
+    return [(np.concatenate(c), np.array(s, dtype=np.int64), np.concatenate(k)) for c, s, k in found]
+
+
 def references(obj, settings):
-    """The collection of the pieces' meshes, one object for each kind of piece (vertex, edge) and level color in turn
-    (index: phase * 2 + kind), made again when the pieces change: (collection, phases, their Shape)"""
+    """The collection of the pieces' meshes, an object for each level color's vertex piece, edge piece and edge
+    piece's two halves in turn (index: phase * REFS + which), made again when the pieces change: (collection, phases,
+    their Shape)"""
     import bpy
     # The pieces' settings as text, to tell when they change: read again STAMP_EVERY seconds on at the soonest (asked
     # every tick, turning the properties into JSON was 0.7 ms of each: a twentieth of a smooth Penrose map's tick)
@@ -259,6 +309,8 @@ def references(obj, settings):
         pieces = list(settings["pieces"])
         phases = max([len(p.get("colors", [])) for p in pieces] + [1])
         stamp = json.dumps([{k: v for k, v in dict(p).items()} for p in pieces], sort_keys=True, default=_plain)
+        # (and whether its edge pieces bend with its floor: the Shape's)
+        stamp += BENT if floor_bends(obj) else ""
         _stamps[obj.name] = (time.perf_counter(), phases, stamp)
         return pieces, phases, stamp
     pieces = None
@@ -275,8 +327,8 @@ def references(obj, settings):
             pieces, phases, stamp = read()
         if len(_shapes) > 16:
             _shapes.clear()
-        shape = _shapes[stamp] = Shape(pieces)
-    if collection is not None and collection.get("stamp") == stamp and len(collection.objects) == 2 * phases:
+        shape = _shapes[stamp] = Shape(pieces, stamp.endswith(BENT))
+    if collection is not None and collection.get("stamp") == stamp and len(collection.objects) == REFS * phases:
         for ref in collection.objects:
             no_shadow(ref)
         return collection, phases, shape
@@ -291,7 +343,8 @@ def references(obj, settings):
             bpy.data.meshes.remove(mesh)
     material = parts_material()
     for phase in range(phases):
-        for k, kind in enumerate(KINDS):
+        meshes = []
+        for kind in KINDS:
             corners, sizes, colors = [np.zeros((0, 3))], [np.zeros(0, dtype=np.int64)], [np.zeros((0, 4))]
             for piece in pieces:
                 if piece.get("on", "vertex") != kind:
@@ -302,11 +355,15 @@ def references(obj, settings):
                 corners.append(c)
                 sizes.append(s)
                 colors.append(np.tile(piece_color(piece, phase), (len(s), 1)))
+            meshes.append((np.concatenate(corners), np.concatenate(sizes), np.concatenate(colors)))
+        # (the edge piece's halves, for a bent one)
+        meshes.extend(halves(*meshes[1]))
+        for k, (corners, sizes, colors) in enumerate(meshes):
             # Named so the collection's children come in index order (Collection Info sorts them by name)
-            ref_name = f"{obj.name}.parts.ref.{phase * 2 + k:03d}"
+            ref_name = f"{obj.name}.parts.ref.{phase * REFS + k:03d}"
             ref = bpy.data.objects.new(ref_name, bpy.data.meshes.new(ref_name))
             collection.objects.link(ref)
-            tiling.write_mesh(ref, np.concatenate(corners), np.concatenate(sizes), np.concatenate(colors))
+            tiling.write_mesh(ref, corners, sizes, colors)
             ref.data.materials.append(material)
             no_shadow(ref)
     collection["stamp"] = stamp
@@ -484,7 +541,13 @@ class Shape:
     within a vertex piece's plan reach of an end: a beam's, not an arch's middle), where edge_frames() stands their
     ends on the vertex pieces' axes."""
 
-    def __init__(self, pieces):
+    # Whether the edge pieces bend to follow the floor between their posts (floor_bends(): a map's whose floor
+    # bends), as two straight halves (write_level()), the giant ones the same (the core's Bend::Halves). (The
+    # class's: a Shape recorded before there was one is straight.)
+    bend = False
+
+    def __init__(self, pieces, bend=False):
+        self.bend = bend
         self.prisms, self.heights, self.reach = [], [], []
         self.faces, self.plan, self.floor, self.core = [], [], [], []
         self.past = 0.0
@@ -523,9 +586,25 @@ class Shape:
             found = tiling._native.PiecesShape(
                 [(kind, index, row(face)) for kind in (0, 1) for face, index in self.faces[kind]],
                 [(kind, prism.a, prism.b, row(prism.polygon), prism.low, prism.high)
-                 for kind in (0, 1) for prism in self.prisms[kind]], self.meet, self.heights[0])
+                 for kind in (0, 1) for prism in self.prisms[kind]], self.meet, self.heights[0],
+                "halves" if self.bend else None)
             self._native = found
         return found
+
+    def bent(self, bend):
+        """Its faces with the edge piece's bent by bend (its middle's lift, its own z units: LaidOut.bends), as
+        write_level() draws a bent piece: cut at its middle (halves()), each half straight. What window_faces()
+        cuts for a giant piece worked out here (exact_piece(): a sphere map's; the core bends its own the same,
+        native())."""
+        faces = [np.asarray(face, dtype=float) for face, _index in self.faces[1]]
+        tags = np.zeros((len(faces), 4))
+        tags[:, 0] = [index for _face, index in self.faces[1]]
+        found = []
+        for corners, sizes, half_tags in halves(np.concatenate(faces), np.array([len(face) for face in faces]), tags):
+            corners = corners.copy()
+            corners[:, 2] += bend * (1.0 - np.abs(2.0 * corners[:, 0] - 1.0))
+            found += [(face, int(tag[0])) for face, tag in zip(np.split(corners, np.cumsum(sizes)[:-1]), half_tags)]
+        return types.SimpleNamespace(faces=[self.faces[0], found])
 
     def __getstate__(self):
         # (The core's handle stays here: a build process makes its own)
@@ -693,8 +772,12 @@ class Built:
     height, all in map units then (the level's own units: the level object's transform takes them to today's map),
     with what was last written of its sinking"""
 
-    def __init__(self, level, world_text, n, center, points, ups, sizes, tops, distance_points, frames, kinds):
+    def __init__(self, level, world_text, n, center, points, ups, sizes, tops, distance_points, frames, kinds,
+                 rows=None):
         self.level, self.world_text, self.n = level, world_text, n
+        # Which piece each of its object's points is of, where they aren't one each in order (a bent edge piece has
+        # two, its halves: write_level())
+        self.rows = rows
         self.center_point, self.center_up, self.cell = center
         self.points, self.ups, self.sizes, self.tops, self.distance_points = (points, ups, sizes, tops,
                                                                               distance_points)
@@ -706,6 +789,10 @@ class Built:
         self.faded = None            # the camera the sinking was last worked out for, in its own units
         self.radius = None           # the cells it was built out to (infinite: the whole level, which never moves)
         self.aimed = None            # the camera and its axes (View) what's shown was last worked out for, if aimed
+
+    def per_point(self, values):
+        """Its pieces' values (one a piece) as its object's points' (see rows)"""
+        return values if self.rows is None else values[self.rows]
 
     def away(self, point):
         """How far a point (the level's own units: the camera, or the point of the surface below it) is from the level's
@@ -830,7 +917,8 @@ def foot_stretch(shape, slope):
 
 def core_lay_out(inner, neighbors, edges, middle, points, normals, shape, slopes):
     """LaidOut.lay_out()'s arithmetic by the core (Rust: layout.rs, without Python's lock): (the vertex pieces' sizes,
-    frames and places, the middle's index among them, the edge pieces' scales, frames, places, lengths, ups and tops).
+    frames and places, the middle's index among them, the edge pieces' scales, frames, places, lengths, ups, tops and
+    bends (layout.rs's edge_bend(): how far each one's middle is off the chord between its posts, to follow the floor).
     On a substitution map's worker threads, the numpy of a few thousand pieces held Python's lock from the tick."""
     native = tiling._native.lay_out_pieces
     floats = lambda a: np.ascontiguousarray(a, dtype=np.float64)
@@ -839,11 +927,12 @@ def core_lay_out(inner, neighbors, edges, middle, points, normals, shape, slopes
                    whole(np.reshape(edges, (-1, 2))), int(middle), None if slopes is None else floats(slopes),
                    float(shape.heights[0]), float(shape.floor[0]), float(shape.plan[0]), float(shape.heights[1]),
                    float(shape.meet))
-    sizes, frames, places, at, scales, edge_frames_, edge_places, lengths, ups, tops = found
+    sizes, frames, places, at, scales, edge_frames_, edge_places, lengths, ups, tops, bends = found
     rows = lambda b, width: np.frombuffer(b, dtype=np.float64).reshape(-1, width)
     return (np.frombuffer(sizes, dtype=np.float64), rows(frames, 9).reshape(-1, 3, 3), rows(places, 3), at,
             rows(scales, 2), rows(edge_frames_, 9).reshape(-1, 3, 3), rows(edge_places, 3),
-            np.frombuffer(lengths, dtype=np.float64), rows(ups, 3), np.frombuffer(tops, dtype=np.float64))
+            np.frombuffer(lengths, dtype=np.float64), rows(ups, 3), np.frombuffer(tops, dtype=np.float64),
+            np.frombuffer(bends, dtype=np.float64))
 
 
 class LaidOut:
@@ -860,14 +949,16 @@ class LaidOut:
         nb = neighbors[inner]
         found = core_lay_out(inner, neighbors, edges, middle, points, normals, shape,
                              slopes if _has(settings, "vertex") else None)
-        sizes_v, frames_v, places_v, at, self.edge_scales, frames_e, places_e, lengths, ups_e, tops_e = found
+        sizes_v, frames_v, places_v, at, self.edge_scales, frames_e, places_e, lengths, ups_e, tops_e, bends_e = found
         self.center_frame = (points[inner][at], normals[inner][at], float(sizes_v[at]))
         i, j = edges[:, 0], edges[:, 1]
         blocks = []
         if _has(settings, "vertex"):
-            blocks.append((places_v, normals[inner], sizes_v, frames_v, 0, shape.heights[0], points[inner]))
+            blocks.append((places_v, normals[inner], sizes_v, frames_v, 0, shape.heights[0], points[inner],
+                           np.zeros(len(inner))))
         if _has(settings, "edge"):
-            blocks.append((places_e, ups_e, lengths, frames_e, 1, tops_e, 0.5 * (points[i] + points[j])))
+            blocks.append((places_e, ups_e, lengths, frames_e, 1, tops_e, 0.5 * (points[i] + points[j]),
+                           bends_e if shape.bend else np.zeros(len(edges))))
         # The lattice rows each piece stands on, worked out when asked for (piece_rows())
         self.vertex_count = len(inner) if _has(settings, "vertex") else 0
         self.inner_rows, self.inner_neighbors, self.edge_rows = inner, nb, edges
@@ -878,6 +969,9 @@ class LaidOut:
         self.kinds = np.concatenate([np.full(len(b[0]), b[4], dtype=np.int32) for b in blocks])
         self.tops = np.concatenate([np.broadcast_to(b[5], len(b[0])) for b in blocks])
         self.distance_points = np.concatenate([b[6] for b in blocks])
+        # How far each piece's middle is lifted, in its own z units, to follow the floor (an edge piece's, where the
+        # map's floor bends)
+        self.bends = np.concatenate([b[7] for b in blocks])
         self.points, self.normals = points, normals
         self.middle = middle
         # The vertex piece on the middle (the vertex they're around), if there are vertex pieces
@@ -916,33 +1010,56 @@ def build_level(lattice, obj, level_obj, world, level, center, settings, phases,
 def write_level(level_obj, world, level, pieces, origin, phase, radius):
     """A level's pieces (built for world, out to radius, the vertex they're around at origin in its map) written into
     its object as points with their pieces' frames: build_level()'s last step, or a worker thread's build taken in a
-    later tick (settle()), its pieces in the colors of phase (level_phase())"""
+    later tick (settle()), its pieces in the colors of phase (level_phase()).
+
+    A bent piece (an edge piece where the floor bends between its posts: LaidOut.bends) is two points, its two
+    halves' meshes, each sheared so the piece stands on its posts at its ends and is lifted by its bend at its
+    middle: instances can be placed but not bent, and a straight beam stood off a bowl's floor, or sank into a
+    bulge, by its bend (8% of its length on the smooth knot's coarsest level). The giant pieces bend the same
+    (Shape.native()); the Godot host's shader lifts every corner of its instances by the parabola through the same
+    three points instead, so an arch's corners are up to a quarter of the bend higher there."""
     scale = pieces.scale(world.rho)
     origin = np.array([float(v) for v in origin])
     P = origin + scale * pieces.places
-    refs = phase * 2 + pieces.kinds
-    mesh = level_obj.data
-    mesh.clear_geometry()
-    mesh.vertices.add(len(P))
-    mesh.attributes["position"].data.foreach_set("vector", P.astype(np.float32).ravel())
-    for name, kind in (("frame", 'FLOAT4X4'), ("ref", 'INT'), ("shown", 'BOOLEAN')):
-        if mesh.attributes.get(name) is None:
-            mesh.attributes.new(name, kind, 'POINT')
+    refs = phase * REFS + pieces.kinds
     sizes = scale * pieces.sizes
-    # The frames times their sizes, as 4 x 4 matrices, stored column by column
+    # The frames times their sizes, as 4 x 4 matrices
     matrices = np.zeros((len(P), 4, 4))
     matrices[:, :3, :3] = pieces.frames * sizes[:, None, None]
     matrices[:, 3, 3] = 1.0
+    bent = np.flatnonzero(pieces.bends)
+    rows = None
+    if len(bent):
+        # A half's own z as its x goes: up by twice the bend from the first post to the middle (z + 2 bend x), down
+        # again to the second (z + 2 bend (1 - x)): its x axis leant along its z axis, the second half lifted too
+        lean = 2.0 * pieces.bends[bent, None] * matrices[bent, :3, 2]
+        second = matrices[bent]
+        second[:, :3, 0] -= lean
+        second[:, :3, 3] = lean
+        matrices[bent, :3, 0] += lean
+        refs = np.concatenate([refs, refs[bent] + 2])
+        refs[bent] += 1
+        matrices = np.concatenate([matrices, second])
+        rows = np.concatenate([np.arange(len(P)), bent])
+    mesh = level_obj.data
+    mesh.clear_geometry()
+    mesh.vertices.add(len(refs))
+    built_points = P if rows is None else P[rows]
+    mesh.attributes["position"].data.foreach_set("vector", built_points.astype(np.float32).ravel())
+    for name, kind in (("frame", 'FLOAT4X4'), ("ref", 'INT'), ("shown", 'BOOLEAN')):
+        if mesh.attributes.get(name) is None:
+            mesh.attributes.new(name, kind, 'POINT')
+    # (stored column by column)
     mesh.attributes["frame"].data.foreach_set("value", matrices.transpose(0, 2, 1).astype(np.float32).ravel())
     mesh.attributes["ref"].data.foreach_set("value", refs.astype(np.int32))
-    mesh.attributes["shown"].data.foreach_set("value", np.zeros(len(P), dtype=bool))
+    mesh.attributes["shown"].data.foreach_set("value", np.zeros(len(refs), dtype=bool))
     mesh.update()
     level_obj[LEVEL_KEY] = level
     level_obj.matrix_basis.identity()
     point, up, cell = pieces.center_frame
     built = _built[level_obj.name] = Built(level, world.text(), world.n, (origin + scale * point, up, scale * cell), P,
                                            pieces.ups, sizes, pieces.tops, origin + scale * pieces.distance_points,
-                                           pieces.frames, pieces.kinds)
+                                           pieces.frames, pieces.kinds, rows)
     built.radius = radius
 
 
@@ -1380,7 +1497,7 @@ def _hide_level(level_obj, built):
     built.written = np.zeros(len(built.points), dtype=np.int16)
     # Worked out again once it's shown, however little the camera has moved by then
     built.faded = built.aimed = None
-    level_obj.data.attributes["shown"].data.foreach_set("value", np.zeros(len(built.points), dtype=bool))
+    level_obj.data.attributes["shown"].data.foreach_set("value", built.per_point(np.zeros(len(built.points), dtype=bool)))
     level_obj.data.update()
 
 
@@ -1410,8 +1527,9 @@ def fade(level_obj, built, camera, settings):
             built.written = np.full(len(built.points), FADE_STEPS, dtype=np.int16)
             built.current = built.points
             mesh = level_obj.data
-            mesh.attributes["position"].data.foreach_set("vector", built.points.astype(np.float32).ravel())
-            mesh.attributes["shown"].data.foreach_set("value", np.ones(len(built.points), dtype=bool))
+            mesh.attributes["position"].data.foreach_set("vector",
+                                                         built.per_point(built.points).astype(np.float32).ravel())
+            mesh.attributes["shown"].data.foreach_set("value", built.per_point(np.ones(len(built.points), dtype=bool)))
             mesh.update()
         return
     near, far = fades
@@ -1424,8 +1542,8 @@ def fade(level_obj, built, camera, settings):
     sunk = (1.0 - steps / FADE_STEPS) * built.tops * SUNK * built.sizes
     built.current = built.points - sunk[:, None] * built.ups
     mesh = level_obj.data
-    mesh.attributes["position"].data.foreach_set("vector", built.current.astype(np.float32).ravel())
-    mesh.attributes["shown"].data.foreach_set("value", steps > 0)
+    mesh.attributes["position"].data.foreach_set("vector", built.per_point(built.current).astype(np.float32).ravel())
+    mesh.attributes["shown"].data.foreach_set("value", built.per_point(steps > 0))
     mesh.update()
 
 
@@ -1471,7 +1589,7 @@ def aim(level_obj, built, camera, window, view):
     built.written = steps
     built.faded = None
     mesh = level_obj.data
-    mesh.attributes["shown"].data.foreach_set("value", steps > 0)
+    mesh.attributes["shown"].data.foreach_set("value", built.per_point(steps > 0))
     mesh.update()
 
 
@@ -1825,7 +1943,9 @@ def exact_piece(pieces, row, level, camera, local, window, shape, settings, phas
         if scale is not None:
             # The pieces' units to the map's
             size = size * scale
-        corners = window_faces(shape, kind, u, half, size, number)
+        # (an edge piece bent as its level's instanced ones are: its bend the layout's, a float)
+        bend = float(pieces.bends[row]) if kind == 1 else 0.0
+        corners = window_faces(shape.bent(bend) if bend else shape, kind, u, half, size, number)
         frame = np.array([[float(axes[c][i]) for c in range(3)] for i in range(3)])
     if not corners:
         return None
