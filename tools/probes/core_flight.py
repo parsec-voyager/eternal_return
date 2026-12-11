@@ -5,7 +5,7 @@ add-on's, and, flown by the core, whether the rig Blender draws shows the core's
 With CORE_FLIGHT=1 in the environment it turns Fly by the Core on first (registering the switch on the installed
 add-on's settings group if that one predates it: the harness flies the working copy with the installed add-on's
 registered settings). If the installed core has no flight for Blender yet, it flies by the core repo's own build
-(CORE_NATIVE, default ~/workspaces/eternal_return_core/python/eternal_return_core/_native.abi3.so), loaded as a
+(CORE_NATIVE, default ~/workspaces/eternal_tide/python/eternal_return_core/_native.abi3.so), loaded as a
 module of its own beside the installed wheel.
 
 Each frame (after the frame's evaluation): the camera's place in the scene's first coordinates (Keep Drone at Origin
@@ -27,7 +27,7 @@ import bpy
 from mathutils import Vector
 
 CORE_NATIVE = os.environ.get("CORE_NATIVE", os.path.expanduser(
-    "~/workspaces/eternal_return_core/python/eternal_return_core/_native.abi3.so"))
+    "~/workspaces/eternal_tide/python/eternal_return_core/_native.abi3.so"))
 LOG = {"frames": [], "mode": None, "worst_place": 0.0, "worst_turn": 0.0, "reports": []}
 STATE = {}
 

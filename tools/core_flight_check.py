@@ -38,7 +38,7 @@ from fractions import Fraction
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE = os.path.expanduser("~/workspaces/eternal_return_core")
+CORE = os.path.expanduser("~/workspaces/eternal_tide")
 SCENE = os.path.expanduser("~/blender_tests/features_vectors/features.blend")
 TARGET = (0.0, 60.0, 0.0)
 TESTS = os.path.expanduser("~/blender_tests")

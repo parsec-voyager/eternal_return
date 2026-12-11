@@ -17,7 +17,7 @@ with open(sys.argv[1], "rb") as f:
   echo "fetching $name"
   if [[ $name == eternal_return_core-* ]]; then
     version=${${name#eternal_return_core-}%%-*}
-    url=https://github.com/parsec-voyager/eternal_return_core/releases/download/v$version/$name
+    url=https://github.com/parsec-voyager/eternal_tide/releases/download/v$version/$name
     curl -sfL -o $wheels/$name.part $url && mv $wheels/$name.part $wheels/$name || { echo "  not found: $url"; failed=1; }
   else
     # PyPI's JSON for the project and version in the wheel's name: the file's URL and its SHA-256

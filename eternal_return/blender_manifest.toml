@@ -7,7 +7,7 @@ tagline = "Fly an FPV drone through endless scale"
 maintainer = "parsec-voyager"
 type = "add-on"
 
-website = "https://github.com/parsec-voyager/eternal_return"
+website = "https://github.com/parsec-voyager/eternal_tide_blender"
 
 tags = ["Camera", "Animation"]
 
