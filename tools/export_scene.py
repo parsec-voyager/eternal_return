@@ -39,6 +39,23 @@ OUTLINE = [0.0, 0.0, 0.0, 1.0]
 BACKGROUND = [0.0, 0.0, 0.0, 1.0]
 
 
+
+def scene_look(scene):
+    """How the scene's objects are lit as its file shows them, for a host to light them alike: the Rendered look's
+    MatCap (tools/fog_look.py: basic_bright's diffuse layer, with the sun's term the host adds from the sky) for a
+    scene with the fog; else the MatCap of the file's biggest Solid view that's lit by one, with its specular layer
+    if the view has Specular Highlights; None for a scene whose view is lit another way (the host's own light)."""
+    if "fog_color" in scene:
+        return {"matcap": "basic_bright", "specular": False}
+    views = [(area.width * area.height, space.shading) for screen in bpy.data.screens for area in screen.areas
+             if area.type == 'VIEW_3D' for space in area.spaces if space.type == 'VIEW_3D']
+    for _size, shading in sorted(views, key=lambda v: -v[0]):
+        if shading.type == 'SOLID':
+            if shading.light != 'MATCAP':
+                return None
+            return {"matcap": os.path.splitext(shading.studio_light)[0], "specular": bool(shading.show_specular_highlight)}
+    return None
+
 def object_color(obj, level):
     """The host's color for an object (sRGB, as Godot's materials take it): its Object color (linear in Blender), or
     for one left at Blender's default white, the palette's for its size's power of two"""
@@ -136,6 +153,7 @@ def main():
         # The objects in the order their triangles are in the triangles' file
         "order": list(entries),
         "colors": {"outline": OUTLINE, "background": BACKGROUND},
+        "look": scene_look(scene),
         "camera": None if camera is None else list(camera.matrix_world.translation),
         "scene": export_common.scene_settings(),
         "rig": export_common.rig(mathutils.Matrix.Identity(4)),
