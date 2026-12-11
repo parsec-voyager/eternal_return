@@ -1541,8 +1541,8 @@ def retop(obj, world, levels, clear=None):
     one is never in from the sides at k = 2 in an upright one, and every level after kept the anchor at a corner, the
     climb a column of corner posts). The digits are random (seeded by the setting and the depth, so a map makes up the
     same ones every time) among those that keep the anchor's point at least 1/(2k) of the new top's side
-    in from its sides (a square's has one: the one nearest its middle; a triangle's 1/(4k), failing which its furthest
-    in), and of those, the ones where it's clear of the motif's pieces at that level
+    in from its sides (a square's has one: the one nearest its middle; a triangle's is the one nearest its middle too,
+    turned or not), and of those, the ones where it's clear of the motif's pieces at that level
     (clear(x, y): the point's place in the new top's cell; none clear, any), so a made-up level never puts its lines or
     frames under the drone, and climbing never comes back to the top's edge.
 
@@ -1593,6 +1593,14 @@ def retop(obj, world, levels, clear=None):
         # (None in from the sides, the one furthest in by its next nearest side too: from a corner every one is on a
         # side, and the corner, chosen first, stayed one)
         options = [o for o in roomy if not o[5]] or roomy or [max(candidates, key=lambda o: o[0])]
+        if sides == 3:
+            # A triangle's, as a square's: the one nearest the new top's middle, turned or not. Each level it's the
+            # old top turned half round in the new one's middle, and the anchor's point goes to the middle of its
+            # triangle at every level (a third of the way in from each side, as far from every beam and post as a
+            # point gets). Among the upright ones the point settled a fifth in from a side at every level, and the
+            # drone, a few of its sizes from it, started inside a coarse level's beam (the plane of triangles, 10
+            # December 2026: its start's view three flat colors).
+            options = [max(candidates, key=lambda o: o[0])]
         clear_ones = [o for o in options if clear is None or clear(float(o[3]), float(o[4]))]
         _room, I, J, _u, _v, _turned = rng.choice(clear_ones or options)
         N *= k
