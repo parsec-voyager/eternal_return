@@ -2,7 +2,7 @@ schema_version = "1.0.0"
 
 id = "eternal_return"
 version = "0.1.0"
-name = "Eternal Return"
+name = "Eternal Tide"
 tagline = "Fly an FPV drone through endless scale"
 maintainer = "parsec-voyager"
 type = "add-on"

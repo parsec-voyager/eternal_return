@@ -54,7 +54,7 @@ class FlightOptions(bpy.types.PropertyGroup):
     # Store Controls keeps, and this switch is Blender's alone (Godot always flies by the core)
     core_flight: bpy.props.BoolProperty(
         name="Fly by the Core",
-        description="Experimental: fly the drone by the Eternal Return core's flight, the one the Godot host flies, "
+        description="Experimental: fly the drone by the Eternal Tide core's flight, the one the Godot host flies, "
                     "instead of the add-on's own, from the next flight on. With Record on, or the Drone parented to "
                     "another object, the drone flies by the add-on as before",
         default=False)
@@ -70,7 +70,7 @@ class EternalReturnPreferences(bpy.types.AddonPreferences):
     __annotations__ = {name: bpy.props.PointerProperty(type=controls.SCENE_GROUPS[name]) for name in STORED_GROUPS}
 
     def draw(self, context):
-        self.layout.label(text="Store and Load in the Eternal Return panel's Controls keep the controls' settings here")
+        self.layout.label(text="Store and Load in the Eternal Tide panel's Controls keep the controls' settings here")
 
 
 class ER_OT_Fly(flight.FlightFeatures, bpy.types.Operator):

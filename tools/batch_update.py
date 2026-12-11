@@ -73,7 +73,7 @@ def run_in_blender():
         base = next((name for name in sys.modules if name.startswith("bl_ext.") and name.endswith(".eternal_return")),
                     None)
         if base is None:
-            raise RuntimeError("the Eternal Return add-on isn't enabled in this Blender profile")
+            raise RuntimeError("the Eternal Tide add-on isn't enabled in this Blender profile")
         manifest = os.path.join(os.path.dirname(importlib.import_module(base).__file__), "blender_manifest.toml")
         with open(manifest, "rb") as f:
             report["addon_version"] = tomllib.load(f).get("version")

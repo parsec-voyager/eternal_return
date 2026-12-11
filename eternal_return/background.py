@@ -551,7 +551,7 @@ def _process_here():
             process = _Process()
         except Exception:
             traceback.print_exc()
-            print("Eternal Return: builds stay in the worker threads (no build process started)")
+            print("Eternal Tide: builds stay in the worker threads (no build process started)")
             PROCESSES = False
             return None
         _here.process = process
@@ -573,7 +573,7 @@ def call(function, *args):
                 # of step (every answer after it read from the middle of another): let it go, this build here, a new
                 # process for the next
                 if not isinstance(error, (EOFError, OSError)):
-                    print(f"Eternal Return: a build process's answer couldn't be read ({error!r}); it's let go")
+                    print(f"Eternal Tide: a build process's answer couldn't be read ({error!r}); it's let go")
                 process.close()
                 _here.process = None
     return function(*args)

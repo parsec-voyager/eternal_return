@@ -52,7 +52,7 @@ def plain(value):
 
 def main():
     out = sys.argv[sys.argv.index("--") + 1]
-    schema = {"source": "the Eternal Return add-on's PropertyGroups, written by tools/export_settings_schema.py",
+    schema = {"source": "the Eternal Tide add-on's PropertyGroups, written by tools/export_settings_schema.py",
               "groups": {}}
     assert set(GROUPS) == set(export_common.SETTINGS_GROUPS), "a settings group without its class here"
     for group, (module, name) in GROUPS.items():

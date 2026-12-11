@@ -311,7 +311,7 @@ def start_physics(context, report=None):
     reporting it, when the core isn't installed for this platform."""
     if not physics.available():
         if report is not None:
-            report({'ERROR'}, "Eternal Return core not installed for this platform: can't fly")
+            report({'ERROR'}, "Eternal Tide core not installed for this platform: can't fly")
         return False
     global approach_way
     approach_way = None

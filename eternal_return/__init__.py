@@ -1,4 +1,4 @@
-"""Eternal Return: fly a virtual FPV drone through Blender scenes with an RC radio or gamepad, and change its scale
+"""Eternal Tide: fly a virtual FPV drone through Blender scenes with an RC radio or gamepad, and change its scale
 in flight. Registration: the settings groups, operators and panels (controls.py, operators.py, flight.py, panels.py),
 the scene attributes the settings are kept under, and the add-on's own modules' handlers and draw handlers."""
 import bpy

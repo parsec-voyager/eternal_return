@@ -1,4 +1,4 @@
-"""The side panel (the 3D view's N sidebar, Eternal Return tab): Add Drone and the Fly toggle, then the HUD and
+"""The side panel (the 3D view's N sidebar, Eternal Tide tab): Add Drone and the Fly toggle, then the HUD and
 Drone subpanels (ui_features.py), Maps (Tile Selected Object, tile_object.py), Controls, Record and Extras."""
 import bpy
 
@@ -19,7 +19,7 @@ class SidePanel:
     """Where every panel of the add-on lives"""
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "Eternal Return"
+    bl_category = "Eternal Tide"
 
 
 class SubPanel(SidePanel):
@@ -29,7 +29,7 @@ class SubPanel(SidePanel):
 
 class ER_PT_UI(SidePanel, bpy.types.Panel):
     """Main panel: add the drone, and fly it"""
-    bl_label = "Eternal Return"
+    bl_label = "Eternal Tide"
     bl_idname = "ER_PT_UI"
 
     def draw(self, context):

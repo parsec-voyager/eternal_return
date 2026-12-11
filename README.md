@@ -1,18 +1,22 @@
-## Eternal Return
+## Eternal Tide for Blender
 
-Eternal Return is a Blender add-on for flying a virtual FPV drone through scenes with an RC radio or gamepad, at any scale. Changing scale continuously, in flight, is the way to move: dive into a fractal, climb out of a planet, and travel between any two points of any size in seconds, on a logarithmic path like the patterns of nature.
+The Blender side of *Eternal Tide Drone Sim*, by Parsec Voyager: where its maps are built and exported to the game
+([eternal_tide](https://github.com/parsec-voyager/eternal_tide)). Until December 2026 the add-on was called Eternal
+Return.
+
+Eternal Tide is a Blender add-on for flying a virtual FPV drone through scenes with an RC radio or gamepad, at any scale. Changing scale continuously, in flight, is the way to move: dive into a fractal, climb out of a planet, and travel between any two points of any size in seconds, on a logarithmic path like the patterns of nature.
 
 It began as a fork of Globglob's (Arthur Blaquart) DroneCam add-on and has since been rewritten on a flight core of its own. Every feature below can be assigned controls on your controller, and there are plenty of smaller additions as well.
 
 ### Install
 
-Eternal Return needs Blender 5.2 or later, on macOS (Apple silicon), Windows (x64) or Linux (x64), and a game controller: an RC radio that connects over USB as a joystick (like a RadioMaster on EdgeTX), or a gamepad (Xbox and others), read through SDL. Download the zip for your platform from the [releases](https://github.com/parsec-voyager/eternal_tide_blender/releases), then in Blender use Edit > Preferences > Get Extensions > Install from Disk. The Eternal Return tab is in the 3D viewport's sidebar (N).
+Eternal Tide needs Blender 5.2 or later, on macOS (Apple silicon), Windows (x64) or Linux (x64), and a game controller: an RC radio that connects over USB as a joystick (like a RadioMaster on EdgeTX), or a gamepad (Xbox and others), read through SDL. Download the zip for your platform from the [releases](https://github.com/parsec-voyager/eternal_tide_blender/releases), then in Blender use Edit > Preferences > Get Extensions > Install from Disk. The Eternal Tide tab is in the 3D viewport's sidebar (N).
 
 To build it from source, `eternal_return/install.sh` builds and installs it into Blender on macOS, and `tools/build_release.sh` builds one zip per platform into `dist/`. The core's wheels come from its own repository's releases ([eternal_return_core](https://github.com/parsec-voyager/eternal_tide), `tools/update_core_wheel.sh <tag>`).
 
 ### Physics
 
-The drone flies on the Eternal Return core, a compiled module bundled with the add-on, in double precision. Each flight goes on from where the last one stopped, at the same position, orientation and speed, so stopping and starting again doesn't move the view. The physics settings (mass, gravity, ground, drag, air density and camera tilt) are the scene's, in the Drone panel. Add Drone builds the drone and its camera.
+The drone flies on the Eternal Tide core, a compiled module bundled with the add-on, in double precision. Each flight goes on from where the last one stopped, at the same position, orientation and speed, so stopping and starting again doesn't move the view. The physics settings (mass, gravity, ground, drag, air density and camera tilt) are the scene's, in the Drone panel. Add Drone builds the drone and its camera.
 
 Record (in the Record panel) records a flight's inputs: the sticks, and everything else the physics are given each frame, along with the Drone's own scaling, orbits and moves, keyed on the Drone. Afterwards the timeline goes back to where the flight started, and playing it replays the flight exactly. The keyed sticks (Thrust, Pitch, Roll and Yaw Rate under Drone Recording) can be edited in the Graph Editor, and the replay flies the edited sticks from the next jump of the timeline on. Bake Animation bakes the replay into an editable camera. A flight without Record keeps the last recording in the file but takes it off the Drone; assign it back (as the Drone's action) to replay it again. Record Camera, which keys the camera itself every tick, is still the way to record everything else the add-on does, like loops of an endless map.
 
@@ -76,7 +80,7 @@ Solid Fog (on by default) draws a map's fog in Solid mode too, so far things fad
 
 ### HUD
 
-The HUD subpanel (in the Eternal Return side panel, above Controls) has every HUD display together: Crosshairs, Ring, Gimbals, Gimbal Values, Altitude, Speed, Scale and Scale Speed (each scene saves its own), plus Horizon with its Mesh, Velocity, and Solid Fog. Gimbals shows where each stick is, in a square under the ring (throttle and yaw on the left, pitch and roll on the right); Gimbal Values adds their positions in percent, and Deadzones shades, on each stick axis, the positions the deadzone of the control mapped to that axis takes in (from the Controls settings: about the center, or for a throttle, orbit, click or brake on the whole stick, at its low end). The squares show the controller's axes 0-3 (a radio's AETR order: right stick across and up, left stick up and across), so a band follows your axis mapping: with Yaw mapped to axis 0, Yaw's deadzone is on the right stick's across.
+The HUD subpanel (in the Eternal Tide side panel, above Controls) has every HUD display together: Crosshairs, Ring, Gimbals, Gimbal Values, Altitude, Speed, Scale and Scale Speed (each scene saves its own), plus Horizon with its Mesh, Velocity, and Solid Fog. Gimbals shows where each stick is, in a square under the ring (throttle and yaw on the left, pitch and roll on the right); Gimbal Values adds their positions in percent, and Deadzones shades, on each stick axis, the positions the deadzone of the control mapped to that axis takes in (from the Controls settings: about the center, or for a throttle, orbit, click or brake on the whole stick, at its low end). The squares show the controller's axes 0-3 (a radio's AETR order: right stick across and up, left stick up and across), so a band follows your axis mapping: with Yaw mapped to axis 0, Yaw's deadzone is on the right stick's across.
 
 The HUD is drawn straight into the view looking through the drone camera (draw handlers, like the sphere maps' floors), from the very view Blender draws each frame with, just past the lens clip, the same size on screen at any scale. It's not an object, so it costs the scene nothing to evaluate, and its text is drawn as text, not made into meshes every frame. Its lines are flat, light grey in Solid mode and dark in Material Preview and Rendered. Like any draw handler, it needs the viewport's overlays on.
 
@@ -115,4 +119,4 @@ The brake is very handy when flying in zero gravity. When the brake is active, i
 
 ### License
 
-Eternal Return is free software under the GNU General Public License, version 3 or later (LICENSE), as Blender add-ons are: they run on Blender's Python API, which is covered by Blender's own GPL. The Eternal Return core it flies on is MIT licensed. The drone sounds are the add-on's own, synthesized by tools/make_sounds.py, which makes them again.
+Eternal Tide is free software under the GNU General Public License, version 3 or later (LICENSE), as Blender add-ons are: they run on Blender's Python API, which is covered by Blender's own GPL. The Eternal Tide core it flies on is MIT licensed. The drone sounds are the add-on's own, synthesized by tools/make_sounds.py, which makes them again.

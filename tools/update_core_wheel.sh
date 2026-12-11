@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Put the Eternal Return core's wheels (~/workspaces/eternal_tide) into the add-on's wheels, for install.sh and
+# Put the Eternal Tide core's wheels (~/workspaces/eternal_tide) into the add-on's wheels, for install.sh and
 # build_release.sh to bundle.
 #
 #   update_core_wheel.sh          rebuild the macOS wheel from the core's working tree, for Blender's Python (the

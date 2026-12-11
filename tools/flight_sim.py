@@ -1,4 +1,4 @@
-"""Fly the Eternal Return drone headlessly, with a virtual controller in place of the RadioMaster or Xbox pad, through the
+"""Fly the Eternal Tide drone headlessly, with a virtual controller in place of the RadioMaster or Xbox pad, through the
 add-on's own flight code, and record what the drone camera sees.
 
 The add-on's ER_OT_Fly.tick() runs every 0.01 s of simulated time, as its modal timer does, and the timeline steps
@@ -527,7 +527,7 @@ def start_flight(m, op, clock, keep_state=False):
                 m.fractal.settle(obj, m.drone_camera.matrix_world)
                 m.fractal.follow(obj, m.drone_camera.matrix_world)
     if m.start_physics(context) is False:
-        raise RuntimeError("the add-on can't fly: no Eternal Return core")
+        raise RuntimeError("the add-on can't fly: no Eternal Tide core")
     if m.physics.is_flying() and not keep_state:
         m.physics.reset(m.drone_obj)
     context.view_layer.update()

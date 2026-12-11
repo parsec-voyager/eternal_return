@@ -86,7 +86,7 @@ def wanted(scene):
 def unflyable(scene, drone_obj):
     """Why the core can't fly this scene's flight (a sentence), or None if it can"""
     if native() is None:
-        return "the installed Eternal Return core has no flight for Blender yet (0.23.0 or later)"
+        return "the installed Eternal Tide core has no flight for Blender yet (0.23.0 or later)"
     if drone_obj.parent is not None:
         return "the Drone is parented to another object"
     if scene.flight_options.record:

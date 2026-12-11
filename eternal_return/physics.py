@@ -1,4 +1,4 @@
-"""The drone's flight on the Eternal Return core (the eternal_return_core wheel).
+"""The drone's flight on the Eternal Tide core (the eternal_return_core wheel).
 
 The core is one pure function, step(state, commands, params, dt), in float64: gravity, the turn for the step, thrust,
 drag, the move, and the ground, in the Drone object's space (see eternal_return_core's spec/physics.md, and its
