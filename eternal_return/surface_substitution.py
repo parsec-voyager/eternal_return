@@ -1377,7 +1377,33 @@ def push_rooms(frames, camera, distance, height, drop=0.0):
     rise = np.maximum((a + c) / 2.0 + np.sqrt(((a - c) / 2.0) ** 2 + b * b), 0.0)
     room = surface.push_room(np.maximum(np.abs(toward) - drop, 0.0), distance, height)
     over = surface.push_room(np.abs(toward), distance, height) / (surface.PUSH_SHARE * surface.PUSH_STEP)
-    return room, rise, over
+    return room, rise, over, np.abs(toward)
+
+
+def descent_room(toward, distance, camera_height, up):
+    """How far the camera may come down (map units) before a bar standing up off the surface toward it, toward the
+    camera along the surface's normal and distance from it, has more than its room (surface.push_room()). Each of the
+    room's three terms falls as the camera comes down, at its own rate: the camera's height over the bar and its
+    distance by as much as it comes down at most, the floor of PUSH_LEAST_HEIGHT of the drone's height by that share
+    of it, the floor of PUSH_LEAST_ANGLE at the bar's distance by that angle's sine of it; the room is the most of them.
+    (It was taken as the room less the bar's rise, as if each term fell as fast as the camera: on a bent face, where a
+    bar's room is a floor's, a build was due again a sixth of the way down instead of the whole way, and the smooth
+    triangles' monkey's top levels were built again every tick of a slow dive, 11 December 2026. The core's
+    bars::descent_room(), the same.)"""
+    r = up / (surface.PUSH_SHARE * PUSH_STEP)
+    down = np.minimum(toward, distance) - r
+    if surface.PUSH_LEAST_HEIGHT > 0.0:
+        down = np.maximum(down, camera_height - r / surface.PUSH_LEAST_HEIGHT)
+    sine = math.sin(surface.PUSH_LEAST_ANGLE)
+    if sine > 0.0:
+        down = np.maximum(down, distance - r / sine)
+    return down
+
+
+def camera_height(height):
+    """The camera's height now, for a level cut for it come down to height (SPLIT_AHEAD of it: the bars are cut for the
+    drone that low, and measured as it is)"""
+    return height / SPLIT_AHEAD if SPLIT_AHEAD > 0.0 else height
 
 
 def level_bars(world, faces, level, motifs, center, window, box=False, camera=None, outline_within=0.0, height=0.0,
@@ -1486,7 +1512,7 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
                 frames = level.tile_frames(world, faces, every, rule.orient[rots[every], int(mirror)])
                 # Cut for the drone come down to height (its SPLIT_AHEAD): a build cut for where it is was due
                 # again as soon as it came down at all, and the worker threads did nothing else
-                room, rise, over = push_rooms(frames, camera, distance, height, height * (1.0 / SPLIT_AHEAD - 1.0))
+                room, rise, over, toward = push_rooms(frames, camera, distance, height, height * (1.0 / SPLIT_AHEAD - 1.0))
                 with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                     by_push = np.where(rise > 0.0, np.sqrt(4.0 * room / rise), math.inf)
                     # Out along a bar the room grows with the camera's height over the surface, not with its distance
@@ -1529,9 +1555,11 @@ def level_bars(world, faces, level, motifs, center, window, box=False, camera=No
                     if frames is not None:
                         rows_whole = np.flatnonzero(pick)[whole]
                         place, G, bent, B = (part[rows_whole] for part in frames)
-                        # A whole tile's longest bar rises rise span^2 / 4 off the surface toward the camera at most
-                        lift = max(lift, float(np.max(rise[rows_whole] * bar_span(motif, kind, mirror) ** 2 / 4.0
-                                                      / (surface.PUSH_SHARE * PUSH_STEP) - over[rows_whole])))
+                        # A whole tile's longest bar rises rise span^2 / 4 off the surface toward the camera at most:
+                        # the lift is the least way down before one of them has more than its room (descent_room())
+                        lift = max(lift, float(np.max(-descent_room(
+                            toward[rows_whole], distance[rows_whole], camera_height(height),
+                            rise[rows_whole] * bar_span(motif, kind, mirror) ** 2 / 4.0))))
                     else:
                         place, G, bent, B = level.tile_frames(world, faces, sel[whole], turn)
                     turned = G.transpose(0, 2, 1)
@@ -1906,9 +1934,9 @@ def halve_off(world, faces, level, ideal, counts, rows, codes, places, camera, h
             bad[worst] = True
         keep = np.flatnonzero(~bad)
         if len(keep):
-            # The camera's height over a piece's plane falls as much as the camera comes down (at most): the margin
-            # each kept piece has, as how far it may come down
-            lift = max(lift, float(np.max((up[keep] - room[keep]) / (surface.PUSH_SHARE * PUSH_STEP))))
+            # The margin each kept piece has, as how far the camera may come down (descent_room())
+            lift = max(lift, float(np.max(-descent_room(np.abs(toward[keep]), distance[keep], camera_height(height),
+                                                        up[keep]))))
         done.append((ideal[keep], counts[keep], rows[keep], codes[keep], places[keep]))
         if not bad.any():
             ideal = None
